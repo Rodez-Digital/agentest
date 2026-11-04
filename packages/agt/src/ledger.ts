@@ -56,9 +56,13 @@ export function captureState(root: string): string {
 const GLOBAL_INPUT
   = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|\.npmrc|\.nvmrc|\.node-version|tsconfig[^/]*\.json|\.env[^/]*|(?:vitest|vite)\.(?:config|workspace)\.[^/]+)$/
 
-/** Inputs Vite reads outside any worker, so no observation can see them. A change owes everything. */
-export function environmentId(root: string, extraFiles: readonly string[] = []): string {
-  const hash = createHash('sha1').update(`${process.version} ${process.platform} ${process.arch}`)
+/**
+ * Inputs no observation can see, because Vite reads them outside any worker or the test inherits them.
+ * A change owes everything. The working directory is one: a test can pass from one directory and fail
+ * from another.
+ */
+export function environmentId(root: string, extraFiles: readonly string[] = [], directory = ''): string {
+  const hash = createHash('sha1').update(`${process.version} ${process.platform} ${process.arch} ${directory}`)
   const tracked = git(root, 'ls-files', '-z').split('\0').filter(path => GLOBAL_INPUT.test(path))
   for (const path of [...new Set([...tracked, ...extraFiles])].sort()) {
     hash.update(path)

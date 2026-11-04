@@ -222,6 +222,11 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
   const ledger = new Ledger(store)
   const observations = new Map<string, TestModuleObservation>()
 
+  // Workers inherit this process's directory. `root` alone leaves them where the command was typed,
+  // and tests that resolve paths from `process.cwd()` then fail or, worse, pass against other files.
+  const invokedFrom = process.cwd()
+  process.chdir(options.cwd)
+
   let vitest: Vitest | undefined
   try {
     vitest = await createVitest(
@@ -256,7 +261,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       .flatMap(project => [...project.config.globalSetup, ...(project.vite.config.configFileDependencies ?? [])])
       .map(path => toRelative(root, path))
       .filter(path => path !== null) as string[]
-    const environment = environmentId(root, configInputs)
+    const environment = environmentId(root, configInputs, toRelative(root, options.cwd) ?? options.cwd)
 
     const specifications = await vitest.globTestSpecifications()
     const projects = new Map(vitest.projects.map(project => [project.name, project]))
@@ -372,6 +377,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
   }
   finally {
     await vitest?.close()
+    process.chdir(invokedFrom)
   }
 }
 

@@ -106,7 +106,7 @@ let envWrites: Sink = new Set()
 let hooksInstalled = false
 
 /** Set by Vitest or derived from `.env` files, which count as global inputs, so they prove nothing here. */
-const RUNNER_ENV = /^(?:VITEST(?:_.*)?|VITE_.*|NODE_ENV|TEST|DEV|PROD|MODE|BASE_URL|SSR|FORCE_COLOR|NO_COLOR|NODE_OPTIONS|NODE_V8_COVERAGE)$/
+const RUNNER_ENV = /^(?:VITEST(?:_.*)?|VITE_.*|NODE_ENV|TEST|DEV|PROD|MODE|BASE_URL|SSR|FORCE_COLOR|FORCE_TTY|NO_COLOR|NODE_OPTIONS|NODE_V8_COVERAGE)$/
 
 function observeEnv(): void {
   const { createHash } = __require('node:crypto') as typeof import('node:crypto')

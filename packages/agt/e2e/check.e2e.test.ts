@@ -182,3 +182,17 @@ test('a deleted test file is a weakening', () => {
     weakened: [{ kind: 'test-file-deleted', file: 'reads-data.test.ts' }],
   })
 })
+
+test('tests run from the configured directory, wherever agt was started', () => {
+  write('agt.config.json', '{"directory":"sub"}')
+  write('sub/vitest.config.mjs', 'export default {}')
+  write('sub/here.txt', 'found')
+  write('sub/cwd.test.ts', `
+    import { readFileSync } from 'node:fs'
+    import { expect, test } from 'vitest'
+    test('cwd', () => { expect(readFileSync('here.txt', 'utf8')).toBe('found') })
+  `)
+  const { verdict } = agt('check')
+  expect(verdict.failures).toEqual([])
+  expect(verdict.tests).toMatchObject({ total: 1, ran: 1 })
+})
