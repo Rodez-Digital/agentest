@@ -14,6 +14,7 @@ import {
 } from '../utils/module-dependencies'
 import { detectAsyncLeaks } from './detect-async-leaks'
 import { closeInspector } from './inspector'
+import { startObserver } from './observer'
 import { collectTests, startTests } from './runner/run'
 import { resolveTestRunner } from './runners'
 import { setupGlobalEnv } from './setup-node'
@@ -50,6 +51,9 @@ export async function run(
     closeInspector(config)
     testRunner.cancel?.(reason)
   })
+
+  const observer =
+    method === 'run' && config.experimental.observe ? await startObserver(config) : undefined
 
   workerState.durations.prepare = performance.now() - workerState.durations.prepare
   // modules loaded before the first file are shared by every file in this worker
@@ -88,6 +92,10 @@ export async function run(
             )
           }
 
+          if (observer) {
+            workerState.rpc.onTestModuleObservation(file.filepath, await observer.takeObservation())
+          }
+
           const leaks = await collectAsyncLeaks?.()
 
           if (leaks?.length) {
@@ -110,6 +118,7 @@ export async function run(
     })
   } finally {
     offCancel()
+    await observer?.stop()
   }
 
   await traces.$('vitest.runtime.coverage.stop', () =>

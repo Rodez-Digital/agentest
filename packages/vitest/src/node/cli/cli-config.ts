@@ -971,6 +971,10 @@ export const cliOptionsConfig: VitestCLIOptions = {
         description:
           'Record the modules loaded by every test file in the cache and use the records with `--changed` and `--related` instead of the static module graph. A test file without a record always runs. (default: `false`)',
       },
+      observe: {
+        description:
+          'Observe the functions, files, directories, processes and assertions of every test file while it runs. Runs are slower while observing. (default: `false`)',
+      },
       preParse: {
         description:
           'Parse test specifications before running them. This will apply `.only` flag and test name pattern across all files without running them. (default: `false`)',

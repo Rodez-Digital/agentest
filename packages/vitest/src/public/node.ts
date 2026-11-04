@@ -15,11 +15,13 @@ export { PluginHarness } from '../node/config/pluginHarness'
 export { resolveApiServerConfig } from '../node/config/resolveConfig'
 export { resolveConfig } from '../node/config/resolveConfig'
 export type {
+  OnObservationHandler,
   OnServerRestartHandler,
   OnTestsRerunHandler,
   Vitest,
   VitestOptions,
 } from '../node/core'
+export type { TestModuleObservation } from '../types/rpc'
 export { BaseCoverageProvider } from '../node/coverage'
 export { createVitest } from '../node/create'
 export {

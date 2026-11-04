@@ -1,0 +1,98 @@
+/** Everything is deterministic and observed. Paths are relative to the repository root, with forward slashes. */
+
+export interface ModuleDependency {
+  hash: string
+  /** Names of the module's functions that executed. */
+  executed: string[]
+}
+
+/** What one test file proved, against which bytes. One record per test file, replaced by the next run. */
+export interface Evidence {
+  schema: 1
+  id: string
+  test: string
+  project: string
+  outcome: 'passed' | 'failed'
+  at: string
+  /** Fails `assess` as a whole when different: runtime, lockfiles, configuration. */
+  environment: string
+  /** Whole-tree state. The only proof for an opaque test, whose processes cannot be observed. */
+  state: string
+  processes: string[]
+  /** `null` is a file that was probed and did not exist: creating it changes the result. */
+  reads: Record<string, string | null>
+  lists: Record<string, string | null>
+  modules: Record<string, ModuleDependency>
+  /** Environment variables read, by hash of the value. Values are never stored. */
+  env: Record<string, string | null>
+  assertions: Record<string, number>
+  /**
+   * The strongest each test has been: rises by itself, falls only through `agt accept`. A rerun
+   * replaces the evidence, so without this an agent could clear a weakening by running twice.
+   */
+  baseline: Record<string, number>
+  /** Snapshot files as last accepted. A snapshot pins behaviour, so rewriting one is a weakening. */
+  snapshots: Record<string, string>
+  skipped: string[]
+  durationMs: number
+}
+
+export type Reason =
+  | { kind: 'no-evidence' }
+  | { kind: 'failed-last-run' }
+  | { kind: 'environment-changed' }
+  | { kind: 'env-changed'; name: string }
+  | { kind: 'opaque-tree-changed'; process: string }
+  | { kind: 'test-changed'; file: string }
+  | { kind: 'read-changed'; file: string }
+  | { kind: 'listing-changed'; dir: string }
+  | { kind: 'module-removed'; file: string }
+  | { kind: 'module-changed'; file: string; detail: string }
+  | { kind: 'function-changed'; file: string; name: string }
+  | { kind: 'binding-used'; file: string; name: string; usedIn: string }
+  | { kind: 'load-probe'; file: string }
+
+export interface Failure {
+  test: string
+  /** The test file. */
+  testFile: string
+  /** Where it failed, which may be outside the test file. */
+  file: string
+  line?: number
+  message: string
+  /** Expected against actual, cut to stay readable. */
+  diff?: string
+  /** Same value for failures that are likely one cause. */
+  group: string
+  /** What changed that this test depended on. Empty when the test was not invalidated by a change. */
+  suspects: Reason[]
+}
+
+export type Weakening =
+  | { kind: 'test-file-deleted'; file: string }
+  | { kind: 'test-removed'; file: string; test: string }
+  | { kind: 'test-skipped'; file: string; test: string }
+  | { kind: 'assertions-dropped'; file: string; test: string; from: number; to: number }
+  | { kind: 'snapshot-rewritten'; file: string; snapshot: string }
+
+export interface Verdict {
+  /**
+   * - `proven`    every test has passing evidence for these exact bytes;
+   * - `failing`   a test failed;
+   * - `weakened`  everything passed, but what the tests assert got weaker;
+   * - `unproven`  nothing failed, but some test could not be proven for this tree.
+   */
+  verdict: 'proven' | 'failing' | 'weakened' | 'unproven'
+  state: string
+  tests: { total: number; ran: number; reused: number }
+  failures: Failure[]
+  /** Failures left out so the answer stays short; the ledger has them. */
+  omittedFailures: number
+  weakened: Weakening[]
+  unproven: { test: string; reason: string }[]
+  /** Workers the run used, after the memory budget. */
+  workers: number
+  /** Time spent waiting for another session's check on this worktree. */
+  waitedMs: number
+  durationMs: number
+}

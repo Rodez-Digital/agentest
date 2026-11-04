@@ -6,6 +6,7 @@ import type { SerializedCoverageConfig, SerializedRootConfig } from '../runtime/
 import type { CancelReason, File } from '../runtime/runner/types'
 import type { ArgumentsType, ProvidedContext, UserConsoleLog } from '../types/general'
 import type { SourceModuleDiagnostic, SourceModuleLocations } from '../types/module-locations'
+import type { TestModuleObservation } from '../types/rpc'
 import type { PluginHarness } from './config/pluginHarness'
 import type { Logger } from './logger'
 import type { VitestPackageInstaller } from './packageInstaller'
@@ -210,6 +211,7 @@ export class Vitest {
   private _onClose: (() => Awaitable<void>)[] = []
   private _onSetServer: OnServerRestartHandler[] = []
   private _onCancelListeners = new Set<(reason: CancelReason) => Awaitable<void>>()
+  private _onObservationListeners = new Set<OnObservationHandler>()
   private _onUserTestsRerun: OnTestsRerunHandler[] = []
   private _onFilterWatchedSpecification: ((spec: TestSpecification) => boolean)[] = []
 
@@ -1824,6 +1826,28 @@ export class Vitest {
   }
 
   /**
+   * Register a handler that receives what a test file was seen to depend on while it ran.
+   * Requires `experimental.observe`.
+   */
+  onTestModuleObservation(fn: OnObservationHandler): () => void {
+    this._onObservationListeners.add(fn)
+    return () => {
+      this._onObservationListeners.delete(fn)
+    }
+  }
+
+  /** @internal */
+  _reportObservation(
+    project: TestProject,
+    filepath: string,
+    observation: TestModuleObservation,
+  ): void {
+    for (const listener of this._onObservationListeners) {
+      listener(project, filepath, observation)
+    }
+  }
+
+  /**
    * Register a handler that will be called when the server is closed.
    */
   onClose(fn: () => Awaitable<void>): void {
@@ -1871,3 +1895,8 @@ export class Vitest {
 
 export type OnServerRestartHandler = (reason?: string) => Promise<void> | void
 export type OnTestsRerunHandler = (testFiles: TestSpecification[]) => Promise<void> | void
+export type OnObservationHandler = (
+  project: TestProject,
+  filepath: string,
+  observation: TestModuleObservation,
+) => void

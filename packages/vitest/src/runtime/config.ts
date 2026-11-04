@@ -167,6 +167,7 @@ export interface SerializedConfig {
     viteModuleRunner: boolean
     nodeLoader: boolean
     recordDependencies: boolean
+    observe: boolean
     traceTimeline: boolean
     openTelemetry:
       | {

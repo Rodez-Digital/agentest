@@ -506,6 +506,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/vitest
 
+  packages/agt:
+    dependencies:
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: workspace:*
+        version: link:../vitest
+
   packages/browser:
     dependencies:
       '@blazediff/core':

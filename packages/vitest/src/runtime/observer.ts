@@ -1,0 +1,250 @@
+import type { TestModuleObservation } from '../types/rpc'
+import type { SerializedConfig } from './config'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __require = createRequire(import.meta.url)
+
+type Sink = Set<string>
+
+/**
+ * Records what a test file depends on, from inside the worker that runs it: the functions V8 saw executing,
+ * the files it read, the directories it listed, the environment it read and the processes it started.
+ *
+ * It only records. Nothing here may change what a test observes, except that V8 precise coverage makes
+ * the run slower, so tests with tight timeouts can fail under observation.
+ */
+export interface Observer {
+  takeObservation: () => Promise<TestModuleObservation>
+  recordAssertions: (name: string, count: number) => void
+  stop: () => Promise<void>
+}
+
+let current: Observer | undefined
+
+export function getObserver(): Observer | undefined {
+  return current
+}
+
+function normalizePath(value: unknown, temp: string): string | null {
+  try {
+    let path: string
+    if (value instanceof URL) {
+      path = fileURLToPath(value)
+    }
+    else if (typeof value === 'string') {
+      path = value.startsWith('file:') ? fileURLToPath(value) : value
+    }
+    else if (Buffer.isBuffer(value)) {
+      path = value.toString()
+    }
+    else {
+      return null
+    }
+    if (!path) {
+      return null
+    }
+    const absolute = resolve(path).replaceAll('\\', '/')
+    if (
+      absolute.includes('/node_modules/')
+      || absolute.includes('/.git/')
+      || absolute.startsWith(temp)
+    ) {
+      return null
+    }
+    return absolute
+  }
+  catch {
+    return null
+  }
+}
+
+function wrapPathFunctions(
+  target: Record<string, any>,
+  names: string[],
+  sink: () => Sink,
+  temp: string,
+): void {
+  for (const name of names) {
+    const original = target[name]
+    if (typeof original !== 'function') {
+      continue
+    }
+    const wrapped = function (this: unknown, path: unknown, ...rest: unknown[]) {
+      const normalized = normalizePath(path, temp)
+      if (normalized !== null) {
+        sink().add(normalized)
+      }
+      return original.call(this, path, ...rest)
+    }
+    Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(original))
+    target[name] = wrapped
+  }
+}
+
+function wrapProcessFunctions(target: Record<string, any>, sink: () => Sink): void {
+  for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
+    const original = target[name]
+    const wrapped = function (this: unknown, command: unknown, ...rest: unknown[]) {
+      const args = Array.isArray(rest[0]) ? ` ${rest[0].join(' ')}` : ''
+      sink().add(`${String(command)}${args}`.slice(0, 200))
+      return original.call(this, command, ...rest)
+    }
+    Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(original))
+    target[name] = wrapped
+  }
+}
+
+let reads: Sink = new Set()
+let lists: Sink = new Set()
+let writes: Sink = new Set()
+let processes: Sink = new Set()
+let envReads = new Map<string, string | null>()
+let envWrites: Sink = new Set()
+let hooksInstalled = false
+
+/** Set by Vitest or derived from `.env` files, which count as global inputs, so they prove nothing here. */
+const RUNNER_ENV = /^(?:VITEST(?:_.*)?|VITE_.*|NODE_ENV|TEST|DEV|PROD|MODE|BASE_URL|SSR|FORCE_COLOR|NO_COLOR|NODE_OPTIONS|NODE_V8_COVERAGE)$/
+
+function observeEnv(): void {
+  const { createHash } = __require('node:crypto') as typeof import('node:crypto')
+  const note = (target: NodeJS.ProcessEnv, key: string | symbol) => {
+    if (typeof key !== 'string' || envReads.has(key) || envWrites.has(key) || RUNNER_ENV.test(key)) {
+      return
+    }
+    const value = target[key]
+    envReads.set(key, value === undefined ? null : createHash('sha1').update(value).digest('hex'))
+  }
+  process.env = new Proxy(process.env, {
+    get(target, key) {
+      note(target, key)
+      return Reflect.get(target, key)
+    },
+    has(target, key) {
+      note(target, key)
+      return Reflect.has(target, key)
+    },
+    set(target, key, value) {
+      if (typeof key === 'string') {
+        envWrites.add(key)
+      }
+      return Reflect.set(target, key, value)
+    },
+    deleteProperty(target, key) {
+      if (typeof key === 'string') {
+        envWrites.add(key)
+      }
+      return Reflect.deleteProperty(target, key)
+    },
+  })
+}
+
+/** Once per worker: with `isolate: false` a worker observes several runs and must not stack wrappers. */
+function installHooks(temp: string): void {
+  if (hooksInstalled) {
+    return
+  }
+  hooksInstalled = true
+  const fs: Record<string, any> = __require('node:fs')
+  const childProcess: Record<string, any> = __require('node:child_process')
+  const { syncBuiltinESMExports } = __require('node:module') as typeof import('node:module')
+  wrapPathFunctions(
+    fs,
+    ['readFileSync', 'readFile', 'existsSync', 'statSync', 'lstatSync', 'accessSync', 'createReadStream'],
+    () => reads,
+    temp,
+  )
+  wrapPathFunctions(fs, ['readdirSync', 'readdir', 'opendirSync', 'opendir'], () => lists, temp)
+  wrapPathFunctions(fs.promises, ['readFile', 'stat', 'lstat', 'access'], () => reads, temp)
+  wrapPathFunctions(fs.promises, ['readdir', 'opendir'], () => lists, temp)
+  const writers = ['writeFile', 'appendFile', 'mkdir', 'rm', 'rmdir', 'unlink', 'rename', 'copyFile']
+  wrapPathFunctions(fs, [...writers, ...writers.map(name => `${name}Sync`)], () => writes, temp)
+  wrapPathFunctions(fs.promises, writers, () => writes, temp)
+  wrapProcessFunctions(childProcess, () => processes)
+  syncBuiltinESMExports()
+  observeEnv()
+}
+
+function scriptPath(url: string, temp: string): string | null {
+  if (!url || url.startsWith('node:')) {
+    return null
+  }
+  const path = normalizePath(url.split('?')[0], temp)
+  return path === null || path.includes('/vitest/dist/') ? null : path
+}
+
+/**
+ * Starts observing this worker. Returns `undefined` when the coverage provider owns the V8 profiler,
+ * because `takePreciseCoverage` would reset its counters. The caller reports such files as unobserved.
+ */
+export async function startObserver(config: SerializedConfig): Promise<Observer | undefined> {
+  if (config.coverage.enabled && config.coverage.provider === 'v8') {
+    return undefined
+  }
+
+  const inspector: typeof import('node:inspector') = __require('node:inspector')
+  const temp = resolve(tmpdir()).replaceAll('\\', '/')
+
+  let assertions: Record<string, number> = {}
+
+  installHooks(temp)
+
+  const session = new inspector.Session()
+  session.connect()
+  const post = (method: string, params?: object) =>
+    new Promise<any>((resolvePost, reject) => {
+      session.post(method, params as any, (error: Error | null, result: unknown) =>
+        error ? reject(error) : resolvePost(result))
+    })
+  await post('Profiler.enable')
+  await post('Profiler.startPreciseCoverage', { callCount: true, detailed: false })
+
+  current = {
+    async takeObservation() {
+      const { result } = await post('Profiler.takePreciseCoverage')
+      const functions: Record<string, string[]> = {}
+      for (const script of result) {
+        const path = scriptPath(script.url, temp)
+        if (path === null) {
+          continue
+        }
+        const names = new Set(functions[path])
+        for (const fn of script.functions) {
+          if (fn.functionName && fn.ranges[0]?.count > 0) {
+            names.add(fn.functionName)
+          }
+        }
+        functions[path] = [...names]
+      }
+      const observation: TestModuleObservation = {
+        functions,
+        reads: [...reads],
+        lists: [...lists],
+        writes: [...writes],
+        env: Object.fromEntries(envReads),
+        processes: [...processes],
+        assertions,
+        isolated: config.isolate,
+      }
+      reads = new Set()
+      lists = new Set()
+      writes = new Set()
+      processes = new Set()
+      envReads = new Map()
+      envWrites = new Set()
+      assertions = {}
+      return observation
+    },
+    recordAssertions(name, count) {
+      assertions[name] = count
+    },
+    async stop() {
+      current = undefined
+      await post('Profiler.stopPreciseCoverage')
+      session.disconnect()
+    },
+  }
+  return current
+}

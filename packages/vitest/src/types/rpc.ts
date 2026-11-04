@@ -18,6 +18,26 @@ import type {
   UserConsoleLog,
 } from './general'
 
+/** What one test file was seen to depend on while it ran. Paths are absolute, with forward slashes. */
+export interface TestModuleObservation {
+  /** Every evaluated module, with the names of its functions that executed. */
+  functions: Record<string, string[]>
+  /** Files read or probed. */
+  reads: string[]
+  /** Directories listed. */
+  lists: string[]
+  /** Paths written or removed by the test itself, so they are its outputs rather than its inputs. */
+  writes: string[]
+  /** Environment variables read, by SHA-1 of the value (`null` when unset). Values never leave the worker. */
+  env: Record<string, string | null>
+  /** Processes started. What they read cannot be observed. */
+  processes: string[]
+  /** `expect` calls of the last attempt of each test that finished without throwing, by full name. */
+  assertions: Record<string, number>
+  /** False when modules were shared with other files, so loads by earlier files are not in `functions`. */
+  isolated: boolean
+}
+
 export interface RuntimeRPC {
   fetch: (
     id: string,
@@ -53,6 +73,7 @@ export interface RuntimeRPC {
   onUnhandledError: (err: unknown, type: string) => void
   onAsyncLeaks: (leak: AsyncLeak[]) => void
   onTestModuleDependencies: (filepath: string, dependencies: string[]) => void
+  onTestModuleObservation: (filepath: string, observation: TestModuleObservation) => void
   onQueued: (file: File) => void
   onCollected: (files: File[]) => Promise<void>
   onAfterSuiteRun: (meta: AfterSuiteRunMeta) => void

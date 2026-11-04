@@ -1,0 +1,33 @@
+{
+  "name": "agt",
+  "type": "module",
+  "version": "0.0.0",
+  "private": true,
+  "description": "An AI-native test framework: what does this tree still owe, and what proves the rest?",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "agt": "./bin/agt.mjs"
+  },
+  "files": [
+    "bin",
+    "dist"
+  ],
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "typescript": "catalog:",
+    "vitest": "workspace:*"
+  }
+}

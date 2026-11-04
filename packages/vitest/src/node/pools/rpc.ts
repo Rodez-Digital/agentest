@@ -394,6 +394,9 @@ export function createMethodsRPC(
     onTestModuleDependencies(filepath, dependencies) {
       vitest.cache._dependencies.record(project, filepath, dependencies)
     },
+    onTestModuleObservation(filepath, observation) {
+      vitest._reportObservation(project, filepath, observation)
+    },
     onCancel(reason) {
       vitest.cancelCurrentRun(reason)
     },

@@ -29,6 +29,7 @@ import { rpc } from '../rpc'
 import { getFn, getHooks } from '../runner/map'
 import { createTaskCollector, getCurrentSuite } from '../runner/suite'
 import { getCurrentTest } from '../runner/test-state'
+import { getObserver } from '../observer'
 import { createChainable } from '../runner/utils/chain'
 import { matchesTags } from '../runner/utils/tags'
 import { finishTraceAttempt, startTraceAttempt } from '../trace-timeline'
@@ -205,6 +206,7 @@ export class TestRunner implements VitestTestRunner {
     } = test.context._local
       ? test.context.expect.getState()
       : getState((globalThis as any)[GLOBAL_EXPECT])
+    getObserver()?.recordAssertions(getNames(test).slice(1).join(' > '), assertionCalls)
     if (expectedAssertionsNumber !== null && assertionCalls !== expectedAssertionsNumber) {
       throw expectedAssertionsNumberErrorGen!()
     }

@@ -1058,6 +1058,15 @@ export interface InlineConfig {
     recordDependencies?: boolean
 
     /**
+     * Observe what every test file depends on while it runs: executed functions, files read,
+     * directories listed, processes started and assertions made. Observations go to
+     * `vitest.onTestModuleObservation` listeners. Runs are slower while observing. VM pools,
+     * browser mode and the V8 coverage provider produce no observations.
+     * @default false
+     */
+    observe?: boolean
+
+    /**
      * Parse test specifications before running them.
      * This will apply `.only` flag and test name pattern across all files without running them.
      */
