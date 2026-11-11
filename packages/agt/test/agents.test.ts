@@ -1,7 +1,7 @@
 import type { Failure, Verdict } from '../src/types.ts'
 import { describe, expect, test } from 'vitest'
 import { workerBudget } from '../src/coordination.ts'
-import { decideStop, editedFiles, patchedFiles } from '../src/hooks.ts'
+import { decideStop, editedFiles, patchedFiles, shouldCheck } from '../src/hooks.ts'
 
 const GB = 1024 ** 3
 
@@ -68,6 +68,17 @@ describe('ending a turn', () => {
 
   test('proven says nothing', () => {
     expect(decideStop(verdict({ verdict: 'proven' }), session([]))).toEqual({ kind: 'none' })
+  })
+})
+
+describe('whether a turn owes a check', () => {
+  test('a turn that only read owes nothing', () => {
+    expect(shouldCheck(session([]))).toBe(false)
+  })
+
+  test('an edit or a shell makes it worth checking', () => {
+    expect(shouldCheck(session(['a.ts']))).toBe(true)
+    expect(shouldCheck({ ...session([]), shell: true })).toBe(true)
   })
 })
 

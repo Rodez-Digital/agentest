@@ -52,8 +52,10 @@ agt init --claude-code --mcp                      # the Vitest config is at the 
 agt init --directory platform --claude-code       # or in a subdirectory
 ```
 
-- **Hooks** (Claude Code, Codex): when a turn ends, `agt` proves the tree. It blocks the stop once per state, and only for
-  failures this session caused, so an agent in a shared tree is told about other sessions' failures but not held to them.
+- **Hooks** (Claude Code, Codex): when a turn that edited files or ran a shell ends, `agt` proves the tree; a turn that
+  only read costs nothing. It blocks the stop once per state, and only for failures this session caused, so an agent in
+  a shared tree is told about other sessions' failures but not held to them. `init` replaces AgentTest's hooks and MCP
+  server if it finds them, and keeps everything else.
 - **MCP** (`agt_check`, `agt_owed`): for agents without hooks. `agt accept` is not a tool on purpose.
 
 ## Configuration

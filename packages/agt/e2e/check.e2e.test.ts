@@ -159,6 +159,26 @@ test('the stop hook blocks once on what the session broke', () => {
   expect(agt('check').status).toBe(0)
 })
 
+test('init replaces AgentTest and keeps everything else', () => {
+  const agentTest = { hooks: [{ type: 'command', command: 'node platform/node_modules/x/bin/agenttest.mjs hook claude-code' }] }
+  write('.claude/settings.json', JSON.stringify({
+    hooks: { SessionStart: [agentTest], Stop: [agentTest, { hooks: [{ type: 'command', command: 'keep-me' }] }] },
+  }))
+  write('.mcp.json', JSON.stringify({ mcpServers: { agenttest: { command: 'node', args: ['x/agenttest.mjs', 'mcp'] }, other: { command: 'o' } } }))
+  mkdirSync(join(repo, 'node_modules/agt/bin'), { recursive: true })
+  writeFileSync(join(repo, 'node_modules/agt/bin/agt.mjs'), '')
+  const run = spawnSync(process.execPath, [bin, 'init', '--claude-code', '--mcp'], { cwd: repo, encoding: 'utf8' })
+  expect(run.stdout).toContain('replaced 2 AgentTest entries')
+  const settings = JSON.parse(readFileSync(join(repo, '.claude/settings.json'), 'utf8'))
+  expect(JSON.stringify(settings)).not.toContain('agenttest.mjs')
+  expect(settings.hooks.SessionStart).toBeUndefined()
+  expect(JSON.stringify(settings.hooks.Stop)).toContain('keep-me')
+  expect(Object.keys(JSON.parse(readFileSync(join(repo, '.mcp.json'), 'utf8')).mcpServers)).toEqual(['other', 'agt'])
+  rmSync(join(repo, '.claude'), { recursive: true })
+  rmSync(join(repo, '.mcp.json'))
+  rmSync(join(repo, 'node_modules'), { recursive: true })
+})
+
 test('init merges hooks and keeps what was there', () => {
   write('.claude/settings.json', '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"keep-me"}]}]}}')
   mkdirSync(join(repo, 'node_modules/agt/bin'), { recursive: true })

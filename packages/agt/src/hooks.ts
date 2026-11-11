@@ -23,6 +23,8 @@ interface Payload {
 interface Session {
   /** Files this session reported editing. In a shared tree, these separate its failures from others'. */
   files: string[]
+  /** It ran a shell, which can change files without saying which. */
+  shell?: boolean
   /** The last state this session was told about, so an unchanged tree is never checked twice. */
   lastState: string | null
   /** States it was already stopped on: once per state, so a stop can never loop. */
@@ -92,6 +94,16 @@ function failureIsOurs(failure: Failure, files: ReadonlySet<string>): boolean {
     })
 }
 
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'shell', 'local_shell', 'exec_command'])
+
+/**
+ * A turn that changed nothing owes nothing. Checking it would make every read-only turn pay for a
+ * check; other sessions' changes are theirs to prove.
+ */
+export function shouldCheck(session: Session): boolean {
+  return session.files.length > 0 || session.shell === true
+}
+
 export type StopDecision =
   | { kind: 'none' }
   | { kind: 'block'; reason: string }
@@ -154,9 +166,14 @@ export async function runHook(raw: string, fallbackCwd: string): Promise<number>
     const edited = editedFiles(payload)
       .map(file => relative(root, resolve(cwd, file)).replaceAll('\\', '/'))
       .filter(file => !file.startsWith('..'))
-    if (edited.length > 0) {
+    const shell = typeof payload.tool_name === 'string' && SHELL_TOOLS.has(payload.tool_name)
+    if (edited.length > 0 || shell) {
       const session = readSession(path)
-      writeSession(path, { ...session, files: [...new Set([...session.files, ...edited])] })
+      writeSession(path, {
+        ...session,
+        files: [...new Set([...session.files, ...edited])],
+        shell: session.shell === true || shell,
+      })
     }
     return 0
   }
@@ -171,6 +188,9 @@ export async function runHook(raw: string, fallbackCwd: string): Promise<number>
   }
 
   const session = readSession(path)
+  if (!shouldCheck(session)) {
+    return 0
+  }
   try {
     if (session.lastState === captureState(root)) {
       return 0

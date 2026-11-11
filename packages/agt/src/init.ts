@@ -31,9 +31,14 @@ function writeSettings(path: string, value: Settings): void {
 }
 
 const isOurs = (group: unknown) => JSON.stringify(group).includes('agt/bin/agt.mjs')
+/** AgentTest, which agt replaces. Left in place, its hooks fail on every event once it is uninstalled. */
+const isAgentTest = (group: unknown) => JSON.stringify(group).includes('agenttest.mjs')
 
-/** Merges into what is there: other hooks stay, and running it twice changes nothing. */
-function mergeHooks(path: string, command: string, matcher?: string): void {
+/**
+ * Merges into what is there: other hooks stay, AgentTest's go, and running it twice changes nothing.
+ * Returns how many AgentTest entries it removed.
+ */
+function mergeHooks(path: string, command: string, matcher?: string): number {
   const settings = readSettings(path)
   const entry = (timeout: number, match?: string) => ({
     ...(match ? { matcher: match } : {}),
@@ -44,11 +49,23 @@ function mergeHooks(path: string, command: string, matcher?: string): void {
     Stop: entry(900),
     SessionEnd: entry(10),
   }
-  const hooks = settings.hooks ?? {}
+  const hooks: Record<string, unknown[]> = settings.hooks ?? {}
+  let removed = 0
+  for (const event of Object.keys(hooks)) {
+    const kept = hooks[event]!.filter(item => !isAgentTest(item))
+    removed += hooks[event]!.length - kept.length
+    if (kept.length > 0) {
+      hooks[event] = kept
+    }
+    else {
+      delete hooks[event]
+    }
+  }
   for (const [event, group] of Object.entries(wanted)) {
-    hooks[event] = [...(hooks[event] ?? []).filter((item: unknown) => !isOurs(item)), group]
+    hooks[event] = [...(hooks[event] ?? []).filter(item => !isOurs(item)), group]
   }
   writeSettings(path, { ...settings, hooks })
+  return removed
 }
 
 export function init(options: InitOptions): string[] {
@@ -65,27 +82,38 @@ export function init(options: InitOptions): string[] {
     writeSettings(path, { ...readSettings(path), directory: options.directory })
     written.push(CONFIG_FILE)
   }
+  const replaced = (file: string, count: number) =>
+    count > 0 ? `${file} (replaced ${count} AgentTest ${count === 1 ? 'entry' : 'entries'})` : file
   if (options.agents.includes('claude-code')) {
     // $CLAUDE_PROJECT_DIR keeps the command portable between machines and shells.
-    mergeHooks(
+    const removed = mergeHooks(
       join(root, '.claude', 'settings.json'),
       `node "$CLAUDE_PROJECT_DIR/${bin}" hook`,
-      'Write|Edit|MultiEdit|NotebookEdit',
+      // Shells too: they can change files without naming them, which makes the turn worth checking.
+      'Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell',
     )
-    written.push('.claude/settings.json')
+    written.push(replaced('.claude/settings.json', removed))
   }
   if (options.agents.includes('codex')) {
-    mergeHooks(join(root, '.codex', 'hooks.json'), `node ${bin} hook`)
-    written.push('.codex/hooks.json')
+    const removed = mergeHooks(join(root, '.codex', 'hooks.json'), `node ${bin} hook`)
+    written.push(replaced('.codex/hooks.json', removed))
   }
   if (options.mcp) {
     const path = join(root, '.mcp.json')
     const settings = readSettings(path)
+    const servers: Record<string, unknown> = { ...settings.mcpServers }
+    let removed = 0
+    for (const [name, server] of Object.entries(servers)) {
+      if (isAgentTest(server)) {
+        delete servers[name]
+        removed++
+      }
+    }
     writeSettings(path, {
       ...settings,
-      mcpServers: { ...settings.mcpServers, agt: { command: 'node', args: [bin, 'mcp'] } },
+      mcpServers: { ...servers, agt: { command: 'node', args: [bin, 'mcp'] } },
     })
-    written.push('.mcp.json')
+    written.push(replaced('.mcp.json', removed))
   }
   return written
 }

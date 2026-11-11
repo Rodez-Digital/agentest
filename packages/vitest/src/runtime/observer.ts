@@ -110,8 +110,12 @@ const RUNNER_ENV = /^(?:VITEST(?:_.*)?|VITE_.*|NODE_ENV|TEST|DEV|PROD|MODE|BASE_
 
 function observeEnv(): void {
   const { createHash } = __require('node:crypto') as typeof import('node:crypto')
+  // Copying the whole environment (`{ ...process.env }`, or `spawn` passing it to a child) reads every
+  // variable, including ones that change on every session. That is not a dependency on each of them:
+  // a test that starts a process is already proven only for the exact tree, so only direct reads count.
+  let copying = false
   const note = (target: NodeJS.ProcessEnv, key: string | symbol) => {
-    if (typeof key !== 'string' || envReads.has(key) || envWrites.has(key) || RUNNER_ENV.test(key)) {
+    if (copying || typeof key !== 'string' || envReads.has(key) || envWrites.has(key) || RUNNER_ENV.test(key)) {
       return
     }
     const value = target[key]
@@ -125,6 +129,16 @@ function observeEnv(): void {
     has(target, key) {
       note(target, key)
       return Reflect.has(target, key)
+    },
+    ownKeys(target) {
+      // A copy reads every key synchronously right after listing them; the flag ends with that turn.
+      if (!copying) {
+        copying = true
+        queueMicrotask(() => {
+          copying = false
+        })
+      }
+      return Reflect.ownKeys(target)
     },
     set(target, key, value) {
       if (typeof key === 'string') {
