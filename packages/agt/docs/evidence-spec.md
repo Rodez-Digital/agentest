@@ -145,14 +145,22 @@ A producer MUST:
 - `gc` deletes blobs no record refers to.
 - The global setup inputs of §3.1 are stored alongside, per project, as observed in the last run.
 
-## 7. Composition (planned)
+## 7. Composition
 
-Records compose because they are keyed by content, not by history. For a merge of A and B over a
-common base, a test file is owed by `A ⊕ B` only if its dependencies changed in the merged tree
-relative to bytes it was proven against. When the same record holds for both A and B, and neither
-side touched any of its dependencies, it holds for the merge without running. The open problem is
-the merge-specific interaction (both sides changed different dependencies of one test): such a test
-is owed, as is any load probe the merged bytes require.
+Records are addressed by content, so a test file may hold several: the latest, and up to eight
+earlier passing ones (_alternates_) earned on other bytes. A test file is not owed when **any** of
+them holds for the tree (§4). Branch switches, reverts and merges then reuse proofs earned elsewhere:
+for a merge A ⊕ B, a test file is owed only when no proof from either side (or the base) holds, which
+is the case exactly when both sides changed something it depends on.
+
+Rules:
+
+- An alternate is only a passing, settled record. When the latest record holds for these bytes
+  except for its outcome (it failed or was interrupted on them), no alternate is consulted: the
+  newest result on the same bytes wins, so an older pass cannot hide a flaky failure.
+- When a test file runs, alternates that hold for the bytes it ran on are dropped, and the record it
+  replaces is kept as an alternate only if it does not hold for those bytes.
+- Strength (§4.2) is always judged against the latest record's baseline and accepted snapshots.
 
 ## 8. Sharing and trust (planned)
 

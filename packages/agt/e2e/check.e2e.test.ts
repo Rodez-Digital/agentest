@@ -525,6 +525,45 @@ function vitestProject(): string {
   return project
 }
 
+test('proofs compose: branches, their merge and reverts rerun only what no earlier proof covers', () => {
+  const project = vitestProject()
+  try {
+    const module = (name: string, value: number) =>
+      writeFileSync(join(project, `${name}.mjs`), `export function ${name}() { return ${value} }\n`)
+    const spec = (name: string, imports: string[]) =>
+      writeFileSync(
+        join(project, `${name}.test.mjs`),
+        `import { expect, test } from 'vitest'
+        ${imports.map((i) => `import { ${i} } from './${i}.mjs'`).join('\n')}
+        test('${name}', () => { ${imports.map((i) => `expect(${i}()).toBeTypeOf('number')`).join('; ')} })`,
+      )
+    module('a', 1)
+    module('b', 1)
+    spec('ta', ['a'])
+    spec('tb', ['b'])
+    spec('tab', ['a', 'b'])
+    const ran = () => {
+      const result = agtIn(project, 'check')
+      expect(result.verdict).toMatchObject({ verdict: 'proven' })
+      return result.verdict.tests.ran
+    }
+    expect(ran()).toBe(3) // base
+    module('a', 2)
+    expect(ran()).toBe(2) // branch A: ta, tab
+    module('a', 1)
+    module('b', 2)
+    expect(ran()).toBe(2) // branch B: tb, tab; ta reuses its base proof
+    module('a', 2)
+    expect(ran()).toBe(1) // merge A ⊕ B: only tab, whose dependencies both sides changed
+    module('b', 1)
+    expect(ran()).toBe(0) // revert to A: every test has a proof for these bytes
+    module('a', 1)
+    expect(ran()).toBe(0) // revert to base
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
 test('when no configured engine can produce a result, the check could not run', () => {
   const project = browserOnlyProject()
   try {

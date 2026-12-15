@@ -288,14 +288,40 @@ interface Owed {
   reasons: Reason[]
 }
 
+const OUTCOME_REASONS = new Set<Reason['kind']>(['failed-last-run', 'unproven-last-run'])
+
+/**
+ * An earlier passing proof that holds for these bytes, if the latest record does not. Never when the
+ * latest record is about these very bytes: its failure (or interrupted attempt) is the newest word on
+ * them, and an older pass must not hide a flaky failure.
+ */
+export function alternateProof(
+  head: Evidence,
+  headReasons: Reason[],
+  alternates: Evidence[],
+  assessor: Assessor,
+): Evidence | undefined {
+  if (headReasons.every((reason) => OUTCOME_REASONS.has(reason.kind))) {
+    return
+  }
+  for (const record of alternates) {
+    if (record.outcome === 'passed' && !record.pending && assessor.assess(record).length === 0) {
+      // Strength is judged against the test's history, which only the latest record carries.
+      return { ...record, baseline: head.baseline, snapshots: head.snapshots }
+    }
+  }
+}
+
 function planOwed(
   evidence: Map<string, Evidence>,
+  alternates: (id: string) => Evidence[],
   specifications: TestSpecification[],
   root: string,
   assessor: Assessor,
   all: boolean,
-): Map<string, Owed> {
+): { owed: Map<string, Owed>; proofs: Map<string, Evidence> } {
   const owed = new Map<string, Owed>()
+  const proofs = new Map<string, Evidence>()
   const byId = new Map<string, Omit<Owed, 'reasons'>>()
   for (const specification of specifications) {
     const test = toRelative(root, specification.moduleId)
@@ -305,7 +331,14 @@ function planOwed(
     const id = key(specification.project.name, test)
     byId.set(id, { specification, test })
     const record = evidence.get(id)
-    const reasons: Reason[] = record ? assessor.assess(record) : [{ kind: 'no-evidence' }]
+    let reasons: Reason[] = record ? assessor.assess(record) : [{ kind: 'no-evidence' }]
+    if (record && reasons.length > 0) {
+      const proof = alternateProof(record, reasons, alternates(id), assessor)
+      if (proof) {
+        proofs.set(id, proof)
+        reasons = []
+      }
+    }
     if (reasons.length > 0 || all) {
       owed.set(id, { specification, test, reasons })
     }
@@ -316,7 +349,7 @@ function planOwed(
       owed.set(id, { ...entry, reasons: [reason] })
     }
   }
-  return owed
+  return { owed, proofs }
 }
 
 async function checkOnce(options: CheckOptions, waitedMs: number): Promise<CheckResult> {
@@ -403,7 +436,20 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
     const assessor = new Assessor(tree, environment, state, allModules, (project) =>
       resolvers.get(project),
     )
-    const owed = planOwed(evidence, specifications, root, assessor, options.all === true)
+    const { owed, proofs } = planOwed(
+      evidence,
+      (id) => ledger.alternates(id),
+      specifications,
+      root,
+      assessor,
+      options.all === true,
+    )
+    // The record that proves each test for this tree: the latest one, an alternate, or a new run.
+    const current = new Map(evidence)
+    for (const [id, proof] of proofs) {
+      current.set(id, proof)
+    }
+    const latest = new Map(evidence)
     const owedList = [...owed.values()].map(({ specification, test, reasons }) => ({
       test,
       project: specification.project.name,
@@ -527,6 +573,19 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         if (!stateChanged) {
           ledger.write(record)
           evidence.set(id, record)
+          current.set(id, record)
+          // The replaced proof stays usable for the bytes it was earned on; proofs for these bytes
+          // are superseded by what just ran on them.
+          const replaced = latest.get(id)
+          ledger.dropAlternates(id, (alternate) => assessor.assess(alternate).length === 0)
+          if (
+            replaced &&
+            replaced.outcome === 'passed' &&
+            !replaced.pending &&
+            assessor.assess(replaced).length > 0
+          ) {
+            ledger.keepAlternate(replaced)
+          }
         }
       }
       for (const [id, { test }] of owed) {
@@ -545,7 +604,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       }
     }
 
-    for (const record of evidence.values()) {
+    for (const record of current.values()) {
       if (present.has(record.id)) {
         weakened.push(...compareStrength(record))
       }
@@ -555,7 +614,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
     return {
       owed: owedList,
       ...(options.includeObservations && {
-        observed: [...evidence.values()]
+        observed: [...current.values()]
           .filter((record) => present.has(record.id))
           .map((record) => ({
             test: record.test,

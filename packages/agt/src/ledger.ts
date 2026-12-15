@@ -166,13 +166,61 @@ export class WorkingTree implements TreeView {
  */
 export class Ledger {
   private evidenceDir: string
+  private alternateDir: string
   private blobDir: string
+
+  /** Earlier passing proofs kept per test file, newest first. Enough for a few branches and reverts. */
+  static readonly MAX_ALTERNATES = 8
 
   constructor(store: string) {
     this.evidenceDir = join(store, 'evidence')
+    this.alternateDir = join(store, 'alternates')
     this.blobDir = join(store, 'blobs')
     mkdirSync(this.evidenceDir, { recursive: true })
     mkdirSync(this.blobDir, { recursive: true })
+  }
+
+  /**
+   * Proofs a test file earned on other bytes. Evidence is addressed by content, so a proof from another
+   * branch, or from before a revert, still holds wherever its dependencies hash the same.
+   */
+  alternates(id: string): Evidence[] {
+    const dir = join(this.alternateDir, id)
+    let files: string[]
+    try {
+      files = readdirSync(dir)
+    } catch {
+      return []
+    }
+    const out: Evidence[] = []
+    for (const file of files.filter((name) => name.endsWith('.json'))) {
+      try {
+        out.push(JSON.parse(readFileSync(join(dir, file), 'utf8')) as Evidence)
+      } catch {
+        // Unreadable evidence proves nothing.
+      }
+    }
+    return out.sort((a, b) => b.at.localeCompare(a.at))
+  }
+
+  keepAlternate(record: Evidence): void {
+    const dir = join(this.alternateDir, record.id)
+    mkdirSync(dir, { recursive: true })
+    const json = JSON.stringify(record)
+    writeAtomic(join(dir, `${sha1(json).slice(0, 20)}.json`), json)
+    for (const extra of this.alternates(record.id).slice(Ledger.MAX_ALTERNATES)) {
+      rmSync(join(dir, `${sha1(JSON.stringify(extra)).slice(0, 20)}.json`), { force: true })
+    }
+  }
+
+  /** Removes the alternates `superseded` returns true for. */
+  dropAlternates(id: string, superseded: (record: Evidence) => boolean): void {
+    const dir = join(this.alternateDir, id)
+    for (const record of this.alternates(id)) {
+      if (superseded(record)) {
+        rmSync(join(dir, `${sha1(JSON.stringify(record)).slice(0, 20)}.json`), { force: true })
+      }
+    }
   }
 
   static evidenceId(project: string, test: string): string {
@@ -200,6 +248,7 @@ export class Ledger {
 
   remove(id: string): void {
     rmSync(join(this.evidenceDir, `${id}.json`), { force: true })
+    rmSync(join(this.alternateDir, id), { recursive: true, force: true })
   }
 
   /**
@@ -239,9 +288,9 @@ export class Ledger {
   /** Blobs no evidence refers to can never be compared against again. */
   collectGarbage(): { removed: number; kept: number } {
     const live = new Set(
-      this.readAll().flatMap((record) =>
-        Object.values(record.modules).map((module) => module.hash),
-      ),
+      this.readAll()
+        .flatMap((record) => [record, ...this.alternates(record.id)])
+        .flatMap((record) => Object.values(record.modules).map((module) => module.hash)),
     )
     let removed = 0
     let kept = 0
