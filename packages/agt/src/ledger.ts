@@ -202,6 +202,25 @@ export class Ledger {
     rmSync(join(this.evidenceDir, `${id}.json`), { force: true })
   }
 
+  /**
+   * Per project, the files its global setup evaluated in the last run that observed it. They run in
+   * the main process, outside any test's observation, so they count as environment inputs.
+   */
+  readGlobalSetupInputs(): Record<string, string[]> {
+    try {
+      const value = JSON.parse(
+        readFileSync(join(this.evidenceDir, '..', 'global-setup.json'), 'utf8'),
+      )
+      return value && typeof value === 'object' ? value : {}
+    } catch {
+      return {}
+    }
+  }
+
+  writeGlobalSetupInputs(inputs: Record<string, string[]>): void {
+    writeAtomic(join(this.evidenceDir, '..', 'global-setup.json'), JSON.stringify(inputs))
+  }
+
   storeBlob(hash: string, content: Buffer | string): void {
     const path = join(this.blobDir, hash)
     if (!existsSync(path)) {

@@ -91,6 +91,20 @@ function wrapProcessFunctions(target: Record<string, any>, sink: () => Sink): vo
   }
 }
 
+/** Code in a worker thread runs outside this isolate's coverage, so a worker is opaque like a process. */
+function wrapWorker(target: Record<string, any>, sink: () => Sink): void {
+  const Original = target.Worker
+  if (typeof Original !== 'function') {
+    return
+  }
+  target.Worker = class Worker extends Original {
+    constructor(filename: unknown, ...rest: unknown[]) {
+      sink().add(`worker_threads.Worker ${String(filename)}`.slice(0, 200))
+      super(filename, ...rest)
+    }
+  }
+}
+
 let reads: Sink = new Set()
 let lists: Sink = new Set()
 let writes: Sink = new Set()
@@ -194,6 +208,7 @@ function installHooks(): void {
   wrapPathFunctions(fs, [...writers, ...writers.map((name) => `${name}Sync`)], () => writes)
   wrapPathFunctions(fs.promises, writers, () => writes)
   wrapProcessFunctions(childProcess, () => processes)
+  wrapWorker(__require('node:worker_threads'), () => processes)
   syncBuiltinESMExports()
   observeEnv()
 }

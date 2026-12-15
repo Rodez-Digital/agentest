@@ -81,6 +81,7 @@ export class TestProject {
   private typecheckFilesList: string[] | null = null
 
   private _globalSetups?: GlobalSetupFile[]
+  private _globalSetupTracked = false
   private _provided: ProvidedContext = {} as any
 
   constructor(
@@ -239,6 +240,11 @@ export class TestProject {
       !this.config.globalSetup.length ||
       trackNativeImports()
 
+    // agt: observation needs the global setup's imports whether or not dependencies are recorded
+    this._globalSetupTracked =
+      !native ||
+      (canRecord && !!this.vitest.config.experimental.recordDependencies) ||
+      (!!this.vitest.config.experimental.observe && trackNativeImports())
     this._globalSetups = await loadGlobalSetupFiles(this.runner, globalSetup)
     if (canRecord) {
       this.vitest.cache._dependencies.recordGlobalSetup(
@@ -262,6 +268,29 @@ export class TestProject {
       }
       globalSetupFile.teardown = teardown
     }
+  }
+
+  /**
+   * For agt: every module this project's global setup evaluated in this process, including what
+   * `setup` imported while it ran. `undefined` when the global setup has not run in this process;
+   * `null` when its imports could not be tracked (native runner without synchronous module hooks).
+   * @internal
+   */
+  _globalSetupDependencies(): string[] | null | undefined {
+    if (!this.config.globalSetup.length) {
+      return []
+    }
+    if (!this._globalSetups) {
+      return undefined
+    }
+    if (!this._globalSetupTracked) {
+      return null
+    }
+    const native = this.runner instanceof NativeModuleRunner
+    return collectDependencies(
+      native ? nativeImports.getImports : getEvaluatedImports(this.runner.evaluatedModules),
+      this.config.globalSetup,
+    )
   }
 
   onTestsRerun(cb: OnTestsRerunHandler): void {

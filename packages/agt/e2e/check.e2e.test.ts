@@ -516,6 +516,85 @@ test('a browser suite that reused a server agt did not start proves nothing', as
   }
 })
 
+function vitestProject(): string {
+  const project = mkdtempSync(join(here, '.repo-'))
+  execFileSync('git', ['init', '-q', project])
+  mkdirSync(join(project, 'node_modules'))
+  symlinkSync(resolve(here, '../../vitest'), join(project, 'node_modules/vitest'), 'junction')
+  writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
+  return project
+}
+
+test('a module the global setup loads, even dynamically, is part of what the tree proved', () => {
+  const project = vitestProject()
+  try {
+    writeFileSync(
+      join(project, 'vitest.config.mjs'),
+      "export default { test: { globalSetup: ['./global-setup.mjs'] } }",
+    )
+    writeFileSync(
+      join(project, 'global-setup.mjs'),
+      `export async function setup({ provide }) {
+        const { value } = await import('./seed.mjs')
+        provide('seed', value)
+      }`,
+    )
+    writeFileSync(join(project, 'seed.mjs'), "export const value = 'one'")
+    writeFileSync(
+      join(project, 'seed.test.mjs'),
+      `import { expect, inject, test } from 'vitest'
+      test('seed', () => expect(inject('seed')).toBe('one'))`,
+    )
+    expect(agtIn(project, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 1 } })
+    expect(agtIn(project, 'check').verdict).toMatchObject({ tests: { ran: 0, reused: 1 } })
+
+    writeFileSync(join(project, 'seed.mjs'), "export const value = 'two'")
+    const changed = agtIn(project, 'check')
+    expect(changed.verdict).toMatchObject({ tests: { ran: 1, reused: 0 } })
+    expect(changed.status).toBe(1)
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('a test that starts a worker thread is not proven by evidence the worker could not leave', () => {
+  const project = vitestProject()
+  try {
+    // A literal edit to a private constant read only inside a function the test thread never calls
+    // would otherwise reuse evidence: the worker that does call it runs outside the observed isolate.
+    const reader = (width: number) =>
+      `const WIDTH = ${width}\nexport function width() { return WIDTH }\n`
+    writeFileSync(join(project, 'reader.mjs'), reader(1000))
+    writeFileSync(
+      join(project, 'worker.mjs'),
+      `import { parentPort } from 'node:worker_threads'
+      import { width } from './reader.mjs'
+      parentPort.postMessage(width())`,
+    )
+    writeFileSync(
+      join(project, 'worker.test.mjs'),
+      `import { Worker } from 'node:worker_threads'
+      import { expect, test } from 'vitest'
+      import './reader.mjs'
+      test('worker width', async () => {
+        const worker = new Worker(new URL('./worker.mjs', import.meta.url))
+        const [width] = await Promise.all([
+          new Promise((done) => worker.once('message', done)),
+          new Promise((done) => worker.once('exit', done)),
+        ])
+        expect(width).toBe(1000)
+      })`,
+    )
+    expect(agtIn(project, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 1 } })
+    writeFileSync(join(project, 'reader.mjs'), reader(2000))
+    const changed = agtIn(project, 'check')
+    expect(changed.verdict).toMatchObject({ tests: { ran: 1, reused: 0 } })
+    expect(changed.status).toBe(1)
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
 test('an ignored .env file that Vite loads is part of what the tree proved', () => {
   const project = mkdtempSync(join(here, '.repo-'))
   try {

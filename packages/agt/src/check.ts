@@ -85,6 +85,52 @@ function toRelative(root: string, path: string): string | null {
 
 const key = (project: string, test: string) => Ledger.evidenceId(project, test)
 
+type GlobalSetupDependencies = () => string[] | null | undefined
+
+/**
+ * The repository files each project's global setup evaluated in this run, or undefined when nothing
+ * changed. A project whose setup did not run keeps what was observed before; one whose imports cannot
+ * be tracked leaves the run unproven.
+ */
+function observedGlobalSetup(
+  projects: readonly { name: string }[],
+  root: string,
+  previous: Record<string, string[]>,
+  unproven: Verdict['unproven'],
+): Record<string, string[]> | undefined {
+  const next = { ...previous }
+  let changed = false
+  for (const project of projects) {
+    const dependencies = (
+      project as { _globalSetupDependencies?: GlobalSetupDependencies }
+    )._globalSetupDependencies?.()
+    if (dependencies === undefined) {
+      continue
+    }
+    if (dependencies === null) {
+      unproven.push({
+        test: '(global setup)',
+        reason:
+          'its imports could not be observed (native module runner without module.registerHooks)',
+      })
+      continue
+    }
+    const files = [
+      ...new Set(
+        dependencies
+          .map((id) => id.replace(/\?.*$/, ''))
+          .filter((id) => isAbsolute(id) && !/[\\/]node_modules[\\/]/.test(id))
+          .map((id) => toRelative(root, id) ?? id.replaceAll('\\', '/')),
+      ),
+    ].sort()
+    if (JSON.stringify(files) !== JSON.stringify(next[project.name] ?? [])) {
+      next[project.name] = files
+      changed = true
+    }
+  }
+  return changed ? next : undefined
+}
+
 /** The files Vite's `loadEnv` reads for a project, present or not; mirrors Vitest's `getEnvFiles`. */
 function viteEnvFiles(config: { envDir?: unknown; mode?: string }): string[] {
   if (typeof config.envDir !== 'string') {
@@ -333,11 +379,14 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         .flatMap((project) => viteEnvFiles(project.vite.config))
         .map((path) => toRelative(root, path) ?? path.replaceAll('\\', '/')),
     )
-    const environment = environmentId(
-      root,
-      configInputs,
-      toRelative(root, options.cwd) ?? options.cwd,
-    )
+    const directory = toRelative(root, options.cwd) ?? options.cwd
+    const projectNames = new Set(vitest.projects.map((project) => project.name))
+    const setupFiles = (inputs: Record<string, string[]>) =>
+      Object.entries(inputs)
+        .filter(([name]) => projectNames.has(name))
+        .flatMap(([, files]) => files)
+    const setupInputs = ledger.readGlobalSetupInputs()
+    let environment = environmentId(root, [...configInputs, ...setupFiles(setupInputs)], directory)
 
     const specifications = await vitest.globTestSpecifications()
     const projects = new Map(vitest.projects.map((project) => [project.name, project]))
@@ -410,6 +459,15 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       const afterState = captureState(root)
       const stateChanged = afterState !== state
       const interrupted = run.unhandledErrors.length > 0
+      // What a global setup loads is known only once it has run. This run's evidence is keyed by it, and
+      // the next check reads it before planning, so a change to any of those files owes every test.
+      if (!stateChanged && !interrupted) {
+        const observed = observedGlobalSetup(vitest.projects, root, setupInputs, unproven)
+        if (observed) {
+          ledger.writeGlobalSetupInputs(observed)
+          environment = environmentId(root, [...configInputs, ...setupFiles(observed)], directory)
+        }
+      }
       const finished = new Set<string>()
       for (const module of run.testModules) {
         const diagnostic = module.diagnostic()
