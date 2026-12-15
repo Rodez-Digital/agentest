@@ -4,7 +4,7 @@ import { accept, check } from './check.ts'
 import { loadConfig } from './config.ts'
 import { writeGithubSummary } from './github.ts'
 import { runHook } from './hooks.ts'
-import { sharedImpactMap, writeImpactReport } from './impact-report.ts'
+import { ImpactOutputExists, sharedImpactMap, writeImpactReport } from './impact-report.ts'
 import { init } from './init.ts'
 import { Ledger, openRepository } from './ledger.ts'
 import { runMcpServer } from './mcp.ts'
@@ -14,7 +14,7 @@ import { describeSuspect, exitCode, formatVerdict } from './verdict.ts'
 
 const USAGE = `agt: what does this tree still owe?
 
-  agt check [--json] [--all] [--dry] [--project <name>] [--share]
+  agt check [--json] [--all] [--dry] [--project <name>] [--share [--share-impact]] [--github-summary]
       Runs the tests whose evidence no longer holds for these bytes, and reuses the proof of the rest.
       --dry reports what is owed and why, and runs nothing. --all ignores evidence.
       --share runs the configured suites fresh and publishes their result for a clean commit.
@@ -146,7 +146,15 @@ export async function main(argv: string[]): Promise<number> {
           includeObservations: true,
           project: (flags.project as string[] | undefined) ?? config.project,
         })
-        writeImpactReport(output, result)
+        try {
+          writeImpactReport(output, result)
+        } catch (error) {
+          if (error instanceof ImpactOutputExists) {
+            console.error(`agt impact: ${error.message}`)
+            return 64
+          }
+          throw error
+        }
         console.log(output)
         return 0
       }

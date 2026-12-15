@@ -525,6 +525,46 @@ function vitestProject(): string {
   return project
 }
 
+test('when no configured engine can produce a result, the check could not run', () => {
+  const project = browserOnlyProject()
+  try {
+    writeFileSync(
+      join(project, 'playwright.config.mjs'),
+      "throw new Error('injected config failure')",
+    )
+    const result = agtIn(project, 'check')
+    expect(result.status).toBe(70)
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('agt impact replaces its own map and never another file', () => {
+  const project = vitestProject()
+  try {
+    writeFileSync(
+      join(project, 'one.test.mjs'),
+      "import { expect, test } from 'vitest'\ntest('one', () => expect(1).toBe(1))",
+    )
+    const impact = (output: string) =>
+      spawnSync(process.execPath, [bin, 'impact', '--output', output], {
+        cwd: project,
+        encoding: 'utf8',
+      })
+    const map = join(project, 'impact.html')
+    expect(impact(map).status).toBe(0)
+    expect(impact(map).status).toBe(0)
+    const foreign = join(project, 'index.html')
+    writeFileSync(foreign, '<h1>keep me</h1>')
+    const refused = impact(foreign)
+    expect(refused.status).toBe(64)
+    expect(refused.stderr).toContain('not an agt impact map')
+    expect(readFileSync(foreign, 'utf8')).toBe('<h1>keep me</h1>')
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
 test('a module the global setup loads, even dynamically, is part of what the tree proved', () => {
   const project = vitestProject()
   try {

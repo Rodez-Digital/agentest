@@ -31,19 +31,29 @@ const failure = (extra: Partial<Failure>): Failure => ({
   ...extra,
 })
 
-const session = (files: string[], blockedOn: string[] = []) => ({ files, lastState: null, blockedOn })
+const session = (files: string[], blockedOn: string[] = []) => ({
+  files,
+  lastState: null,
+  blockedOn,
+})
 
 describe('ending a turn', () => {
   test('blocks on a failure caused by a file this session edited', () => {
-    expect(decideStop(verdict({ failures: [failure({})] }), session(['src/other.ts'])).kind).toBe('block')
+    expect(decideStop(verdict({ failures: [failure({})] }), session(['src/other.ts'])).kind).toBe(
+      'block',
+    )
   })
 
   test('only informs about a failure from another session in a shared tree', () => {
-    expect(decideStop(verdict({ failures: [failure({})] }), session(['src/mine.ts'])).kind).toBe('message')
+    expect(decideStop(verdict({ failures: [failure({})] }), session(['src/mine.ts'])).kind).toBe(
+      'message',
+    )
   })
 
   test('a failure with no attribution is not hidden', () => {
-    expect(decideStop(verdict({ failures: [failure({ suspects: [] })] }), session(['x.ts'])).kind).toBe('block')
+    expect(
+      decideStop(verdict({ failures: [failure({ suspects: [] })] }), session(['x.ts'])).kind,
+    ).toBe('block')
   })
 
   test('blocks once per state, so a stop cannot loop', () => {
@@ -58,7 +68,9 @@ describe('ending a turn', () => {
     })
     const decision = decideStop(weakened, session(['a.test.ts']))
     expect(decision).toMatchObject({ kind: 'block' })
-    expect(decision.kind === 'block' && decision.reason).toContain('only they should run `agt accept`')
+    expect(decision.kind === 'block' && decision.reason).toContain(
+      'only they should run `agt accept`',
+    )
   })
 
   test('unproven never blocks', () => {
@@ -89,7 +101,9 @@ describe('edited files', () => {
   })
 
   test('reads an apply_patch envelope', () => {
-    expect(patchedFiles('*** Update File: a.ts\n+x\n*** Add File: b.ts\n*** Move to: c.ts')).toEqual(['a.ts', 'b.ts', 'c.ts'])
+    expect(
+      patchedFiles('*** Update File: a.ts\n+x\n*** Add File: b.ts\n*** Move to: c.ts'),
+    ).toEqual(['a.ts', 'b.ts', 'c.ts'])
   })
 })
 

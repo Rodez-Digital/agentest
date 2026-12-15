@@ -48,7 +48,7 @@ export function writeGithubSummary(verdict: Verdict, path: string, commit?: stri
   appendFileSync(
     path,
     [
-      '## AgentTest',
+      '## AgenTest',
       '',
       `${head}${sha}`,
       '| Suite | Result | Executed | Reused | Total |',

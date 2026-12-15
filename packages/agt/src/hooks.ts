@@ -39,8 +39,7 @@ const safeId = (id: unknown) => (typeof id === 'string' && /^[\w.-]{1,128}$/.tes
 function readSession(path: string): Session {
   try {
     return JSON.parse(readFileSync(path, 'utf8')) as Session
-  }
-  catch {
+  } catch {
     return { files: [], lastState: null, blockedOn: [] }
   }
 }
@@ -53,7 +52,9 @@ function writeSession(path: string, session: Session): void {
 /** Paths in an apply_patch envelope (`*** Update File: x`). */
 export function patchedFiles(patch: string): string[] {
   const out = new Set<string>()
-  for (const match of patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm)) {
+  for (const match of patch.matchAll(
+    /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm,
+  )) {
     out.add(match[1]!)
   }
   return [...out]
@@ -86,12 +87,14 @@ function failureIsOurs(failure: Failure, files: ReadonlySet<string>): boolean {
   if (failure.suspects.length === 0) {
     return true
   }
-  return files.has(failure.testFile)
-    || files.has(failure.file)
-    || failure.suspects.some((suspect) => {
+  return (
+    files.has(failure.testFile) ||
+    files.has(failure.file) ||
+    failure.suspects.some((suspect) => {
       const path = reasonPath(suspect)
       return path !== null && files.has(path)
     })
+  )
 }
 
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'shell', 'local_shell', 'exec_command'])
@@ -118,21 +121,23 @@ export function decideStop(verdict: Verdict, session: Session): StopDecision {
     return { kind: 'none' }
   }
   const files = new Set(session.files)
-  const ours = verdict.omittedFailures > 0
-    || verdict.failures.some(failure => failureIsOurs(failure, files))
-    || verdict.weakened.some(item => files.has(item.file))
+  const ours =
+    verdict.omittedFailures > 0 ||
+    verdict.failures.some((failure) => failureIsOurs(failure, files)) ||
+    verdict.weakened.some((item) => files.has(item.file))
   const text = formatVerdict(verdict)
   if (
-    !ours
-    || verdict.verdict === 'unproven'
-    || session.blockedOn.includes(verdict.state)
-    || session.blockedOn.length >= MAX_BLOCKS
+    !ours ||
+    verdict.verdict === 'unproven' ||
+    session.blockedOn.includes(verdict.state) ||
+    session.blockedOn.length >= MAX_BLOCKS
   ) {
     return { kind: 'message', text: text.slice(0, MAX_REASON) }
   }
-  const advice = verdict.verdict === 'weakened'
-    ? 'Restore what the tests assert. If the weakening is intended, tell the user why; only they should run `agt accept`.'
-    : 'Fix the code. If the behaviour change is intended, say so rather than weakening the test.'
+  const advice =
+    verdict.verdict === 'weakened'
+      ? 'Restore what the tests assert. If the weakening is intended, tell the user why; only they should run `agt accept`.'
+      : 'Fix the code. If the behaviour change is intended, say so rather than weakening the test.'
   return { kind: 'block', reason: `${text}\n\n${advice}`.slice(0, MAX_REASON) }
 }
 
@@ -140,8 +145,7 @@ export async function runHook(raw: string, fallbackCwd: string): Promise<number>
   let payload: Payload
   try {
     payload = JSON.parse(raw) as Payload
-  }
-  catch {
+  } catch {
     console.error('agt: ignoring a hook payload that is not JSON')
     return 1
   }
@@ -155,8 +159,7 @@ export async function runHook(raw: string, fallbackCwd: string): Promise<number>
   let store: string
   try {
     ;({ root, store } = openRepository(cwd))
-  }
-  catch {
+  } catch {
     return 0 // not a repository: stay out of the way
   }
   const path = join(store, 'sessions', `${id}.json`)
@@ -164,8 +167,8 @@ export async function runHook(raw: string, fallbackCwd: string): Promise<number>
 
   if (event === 'PostToolUse') {
     const edited = editedFiles(payload)
-      .map(file => relative(root, resolve(cwd, file)).replaceAll('\\', '/'))
-      .filter(file => !file.startsWith('..'))
+      .map((file) => relative(root, resolve(cwd, file)).replaceAll('\\', '/'))
+      .filter((file) => !file.startsWith('..'))
     const shell = typeof payload.tool_name === 'string' && SHELL_TOOLS.has(payload.tool_name)
     if (edited.length > 0 || shell) {
       const session = readSession(path)
@@ -201,18 +204,19 @@ export async function runHook(raw: string, fallbackCwd: string): Promise<number>
     writeSession(path, {
       ...session,
       lastState: verdict.state,
-      blockedOn: decision.kind === 'block' ? [...session.blockedOn, verdict.state] : session.blockedOn,
+      blockedOn:
+        decision.kind === 'block' ? [...session.blockedOn, verdict.state] : session.blockedOn,
     })
     if (decision.kind === 'block') {
-      console.log(JSON.stringify({ decision: 'block', reason: decision.reason }))
+      process.stdout.write(`${JSON.stringify({ decision: 'block', reason: decision.reason })}\n`)
+    } else if (decision.kind === 'message') {
+      process.stdout.write(`${JSON.stringify({ systemMessage: decision.text })}\n`)
     }
-    else if (decision.kind === 'message') {
-      console.log(JSON.stringify({ systemMessage: decision.text }))
-    }
-  }
-  catch (error) {
+  } catch (error) {
     // Never blocks: a tool that could not run proved nothing, and the agent should be told only that.
-    console.log(JSON.stringify({ systemMessage: `agt could not run: ${(error as Error).message}` }))
+    process.stdout.write(
+      `${JSON.stringify({ systemMessage: `agt could not run: ${(error as Error).message}` })}\n`,
+    )
   }
   return 0
 }

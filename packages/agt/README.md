@@ -57,7 +57,7 @@ Install the browser binary on demand with `agt install-browsers chromium`.
 
 `agt check --dry` lists the pending files for both engines without running them. Vitest can reuse recorded
 evidence; Playwright runs its configured suite each time because the application and server dependencies are
-not observed. On a browser failure, AGT prints the path to the Playwright report and any configured traces.
+not observed. On a browser failure, AGT keeps the run directory and prints its path: it holds Playwright's JSON report and any traces or screenshots the config records. Counts are file runs: a Playwright file counts once per browser project, a Vitest file once.
 
 The combined verdict includes a status and file counts for each suite. If one engine cannot start,
 the other suites still return their results, but the configured check stays unproven unless a
@@ -172,14 +172,14 @@ An interrupted attempt does not discard the earlier assertion baseline or count 
 
 ## Verdicts
 
-| Verdict | Exit | Meaning |
-| --- | --- | --- |
-| `proven` | 0 | Every test has passing evidence for these bytes |
-| `failing` | 1 | A test failed |
-| `unproven` | 2 | Nothing failed, but something could not be proven for this tree |
-| `weakened` | 3 | Everything passed, but what the tests assert got weaker |
-| | 64 | Usage error |
-| | 70 | `agt` could not run |
+| Verdict    | Exit | Meaning                                                         |
+| ---------- | ---- | --------------------------------------------------------------- |
+| `proven`   | 0    | Every test has passing evidence for these bytes                 |
+| `failing`  | 1    | A test failed                                                   |
+| `unproven` | 2    | Nothing failed, but something could not be proven for this tree |
+| `weakened` | 3    | Everything passed, but what the tests assert got weaker         |
+|            | 64   | Usage error                                                     |
+|            | 70   | `agt` could not run                                             |
 
 ## Connecting an agent
 

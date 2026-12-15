@@ -95,9 +95,35 @@ describe('a private literal behind a registered callback', () => {
       `${before}\nexport const layout = { width: WIDTH }`,
       `${before}\nexport function read() { return eval('WIDTH') }`,
       `${before}\nexport const callback = () => WIDTH`,
+      // Readers outside a named function body: a default parameter, a class field, a getter, a block.
+      `const WIDTH = 1000\nexport function resize(width = WIDTH) { return width }`,
+      `${before}\nexport class Box { width = WIDTH }`,
+      `${before}\nexport const box = { get width() { return WIDTH } }`,
+      `${before}\nif (globalThis.wide) { globalThis.width = WIDTH }`,
     ]) {
       expect(assess(source, source.replace('1000', '900'), ['resize'])).not.toEqual([])
     }
+  })
+
+  test('applies only when the literal is the one byte that changed', () => {
+    expect(assess(before, `// tuned\n${after}`, ['resize'])).not.toEqual([])
+    const both = `const WIDTH = 1000\nconst HEIGHT = Math.max(1, 2)\nexport function resize() { return WIDTH + HEIGHT }`
+    expect(
+      assess(both, both.replace('1000', '900').replace('Math.max(1, 2)', 'Math.max(1, 3)'), [
+        'resize',
+      ]),
+    ).not.toEqual([])
+  })
+
+  test('applies only to modules, whose top-level bindings stay private', () => {
+    const script = 'const WIDTH = 1000\nfunction resize() { return WIDTH }'
+    expect(assess(script, script.replace('1000', '900'), ['resize'])).not.toEqual([])
+  })
+
+  test('needs coverage of every reader, not just one', () => {
+    const two = `${before}\nexport function scale() { return WIDTH * 2 }`
+    expect(assess(two, two.replace('1000', '900'), ['resize'])).not.toEqual([])
+    expect(assess(two, two.replace('1000', '900'), ['resize', 'scale'])).toEqual([])
   })
 })
 

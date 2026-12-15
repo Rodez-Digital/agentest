@@ -1,5 +1,5 @@
-import { freemem } from 'node:os'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { freemem } from 'node:os'
 import { dirname } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -26,8 +26,7 @@ function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true
-  }
-  catch (error) {
+  } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
 }
@@ -36,8 +35,7 @@ function tryLock(path: string): boolean {
   try {
     writeFileSync(path, String(process.pid), { flag: 'wx' })
     return true
-  }
-  catch (error) {
+  } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     // Windows reports these while another handle is deleting the file.
     if (code === 'EPERM' || code === 'EACCES') {
@@ -53,8 +51,7 @@ function tryLock(path: string): boolean {
     if (owner > 0 && !isAlive(owner)) {
       rmSync(path, { force: true })
     }
-  }
-  catch {
+  } catch {
     // Released while looking at it; the next attempt takes it.
   }
   return false
@@ -77,8 +74,7 @@ export async function withWorktreeLock<T>(
   }
   try {
     return await run(performance.now() - started)
-  }
-  finally {
+  } finally {
     rmSync(path, { force: true })
   }
 }

@@ -16,8 +16,7 @@ type Settings = Record<string, any>
 function readSettings(path: string): Settings {
   try {
     return JSON.parse(readFileSync(path, 'utf8')) as Settings
-  }
-  catch (error) {
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return {}
     }
@@ -52,17 +51,16 @@ function mergeHooks(path: string, command: string, matcher?: string): number {
   const hooks: Record<string, unknown[]> = settings.hooks ?? {}
   let removed = 0
   for (const event of Object.keys(hooks)) {
-    const kept = hooks[event]!.filter(item => !isAgentTest(item))
+    const kept = hooks[event]!.filter((item) => !isAgentTest(item))
     removed += hooks[event]!.length - kept.length
     if (kept.length > 0) {
       hooks[event] = kept
-    }
-    else {
+    } else {
       delete hooks[event]
     }
   }
   for (const [event, group] of Object.entries(wanted)) {
-    hooks[event] = [...(hooks[event] ?? []).filter(item => !isOurs(item)), group]
+    hooks[event] = [...(hooks[event] ?? []).filter((item) => !isOurs(item)), group]
   }
   writeSettings(path, { ...settings, hooks })
   return removed

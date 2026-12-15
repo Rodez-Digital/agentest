@@ -1,6 +1,14 @@
 import type { CheckResult } from './check.ts'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { describeSuspect } from './verdict.ts'
+
+const IMPACT_MARKER = '<script type="application/json" id="impact-data">'
+
+export class ImpactOutputExists extends Error {
+  constructor(readonly path: string) {
+    super(`${path} exists and is not an agt impact map; choose another --output`)
+  }
+}
 
 export function writeImpactReport(output: string, result: CheckResult): void {
   const template = readFileSync(new URL('../assets/impact.html', import.meta.url), 'utf8')
@@ -28,10 +36,13 @@ export function writeImpactReport(output: string, result: CheckResult): void {
   }
   // Paths are repository-controlled. JSON must not be able to close the script element.
   const embedded = JSON.stringify(data).replaceAll('<', '\\u003c')
+  // Regenerating a map replaces the previous one; any other file at that path is left alone.
+  if (existsSync(output) && !readFileSync(output, 'utf8').includes(IMPACT_MARKER)) {
+    throw new ImpactOutputExists(output)
+  }
   writeFileSync(
     output,
     template.replace('<!--AGT_IMPACT_DATA-->', () => embedded),
-    { flag: 'wx' },
   )
 }
 

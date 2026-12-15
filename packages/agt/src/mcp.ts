@@ -62,15 +62,20 @@ async function handle(cwd: string, request: Request): Promise<unknown> {
       return reply({ tools: TOOLS })
     case 'tools/call':
       try {
-        return reply(await callTool(cwd, String(request.params?.name), request.params?.arguments ?? {}))
-      }
-      catch (error) {
+        return reply(
+          await callTool(cwd, String(request.params?.name), request.params?.arguments ?? {}),
+        )
+      } catch (error) {
         return reply(text(`agt could not run: ${(error as Error).message}`, true))
       }
     default:
       return request.id === undefined
         ? undefined
-        : { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: `method not found: ${request.method}` } }
+        : {
+            jsonrpc: '2.0',
+            id: request.id,
+            error: { code: -32601, message: `method not found: ${request.method}` },
+          }
   }
 }
 
@@ -84,9 +89,10 @@ export async function runMcpServer(cwd: string): Promise<number> {
       let request: Request
       try {
         request = JSON.parse(line) as Request
-      }
-      catch {
-        process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } })}\n`)
+      } catch {
+        process.stdout.write(
+          `${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } })}\n`,
+        )
         return
       }
       const response = await handle(cwd, request)
