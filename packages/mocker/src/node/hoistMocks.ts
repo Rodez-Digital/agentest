@@ -107,7 +107,7 @@ const hashbangRE = /^#!.*\n/
 // verbatim under their own specifier. Imports from these are treated as the
 // hoisted module so `vi.mock()` is hoisted for e.g.
 // `import { vi } from 'vite-plus/test'`, exactly as it is for `vitest`.
-const REDISTRIBUTED_HOISTED_MODULES = ['vite-plus/test']
+const REDISTRIBUTED_HOISTED_MODULES = ['vite-plus/test', 'agt/unit']
 
 // this is a fork of Vite SSR transform
 export function hoistMocks(

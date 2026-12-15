@@ -1,7 +1,6 @@
 import type { TestModuleObservation } from '../types/rpc'
 import type { SerializedConfig } from './config'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -28,7 +27,7 @@ export function getObserver(): Observer | undefined {
   return current
 }
 
-function normalizePath(value: unknown, temp: string): string | null {
+function normalizePath(value: unknown): string | null {
   try {
     let path: string
     if (value instanceof URL) {
@@ -47,11 +46,7 @@ function normalizePath(value: unknown, temp: string): string | null {
       return null
     }
     const absolute = resolve(path).replaceAll('\\', '/')
-    if (
-      absolute.includes('/node_modules/')
-      || absolute.includes('/.git/')
-      || absolute.startsWith(temp)
-    ) {
+    if (/\/(?:node_modules|\.git)(?:\/|$)/.test(absolute)) {
       return null
     }
     return absolute
@@ -65,7 +60,6 @@ function wrapPathFunctions(
   target: Record<string, any>,
   names: string[],
   sink: () => Sink,
-  temp: string,
 ): void {
   for (const name of names) {
     const original = target[name]
@@ -73,7 +67,7 @@ function wrapPathFunctions(
       continue
     }
     const wrapped = function (this: unknown, path: unknown, ...rest: unknown[]) {
-      const normalized = normalizePath(path, temp)
+      const normalized = normalizePath(path)
       if (normalized !== null) {
         sink().add(normalized)
       }
@@ -156,7 +150,7 @@ function observeEnv(): void {
 }
 
 /** Once per worker: with `isolate: false` a worker observes several runs and must not stack wrappers. */
-function installHooks(temp: string): void {
+function installHooks(): void {
   if (hooksInstalled) {
     return
   }
@@ -168,24 +162,23 @@ function installHooks(temp: string): void {
     fs,
     ['readFileSync', 'readFile', 'existsSync', 'statSync', 'lstatSync', 'accessSync', 'createReadStream'],
     () => reads,
-    temp,
   )
-  wrapPathFunctions(fs, ['readdirSync', 'readdir', 'opendirSync', 'opendir'], () => lists, temp)
-  wrapPathFunctions(fs.promises, ['readFile', 'stat', 'lstat', 'access'], () => reads, temp)
-  wrapPathFunctions(fs.promises, ['readdir', 'opendir'], () => lists, temp)
+  wrapPathFunctions(fs, ['readdirSync', 'readdir', 'opendirSync', 'opendir'], () => lists)
+  wrapPathFunctions(fs.promises, ['readFile', 'stat', 'lstat', 'access'], () => reads)
+  wrapPathFunctions(fs.promises, ['readdir', 'opendir'], () => lists)
   const writers = ['writeFile', 'appendFile', 'mkdir', 'rm', 'rmdir', 'unlink', 'rename', 'copyFile']
-  wrapPathFunctions(fs, [...writers, ...writers.map(name => `${name}Sync`)], () => writes, temp)
-  wrapPathFunctions(fs.promises, writers, () => writes, temp)
+  wrapPathFunctions(fs, [...writers, ...writers.map(name => `${name}Sync`)], () => writes)
+  wrapPathFunctions(fs.promises, writers, () => writes)
   wrapProcessFunctions(childProcess, () => processes)
   syncBuiltinESMExports()
   observeEnv()
 }
 
-function scriptPath(url: string, temp: string): string | null {
+function scriptPath(url: string): string | null {
   if (!url || url.startsWith('node:')) {
     return null
   }
-  const path = normalizePath(url.split('?')[0], temp)
+  const path = normalizePath(url.split('?')[0])
   return path === null || path.includes('/vitest/dist/') ? null : path
 }
 
@@ -199,11 +192,9 @@ export async function startObserver(config: SerializedConfig): Promise<Observer 
   }
 
   const inspector: typeof import('node:inspector') = __require('node:inspector')
-  const temp = resolve(tmpdir()).replaceAll('\\', '/')
-
   let assertions: Record<string, number> = {}
 
-  installHooks(temp)
+  installHooks()
 
   const session = new inspector.Session()
   session.connect()
@@ -219,21 +210,30 @@ export async function startObserver(config: SerializedConfig): Promise<Observer 
     async takeObservation() {
       const { result } = await post('Profiler.takePreciseCoverage')
       const functions: Record<string, string[]> = {}
+      const observedFunctions: Record<string, string[]> = {}
       for (const script of result) {
-        const path = scriptPath(script.url, temp)
+        const path = scriptPath(script.url)
         if (path === null) {
           continue
         }
         const names = new Set(functions[path])
+        const observed = new Set(observedFunctions[path])
         for (const fn of script.functions) {
-          if (fn.functionName && fn.ranges[0]?.count > 0) {
+          const range = fn.ranges[0]
+          if (!fn.functionName || !range) {
+            continue
+          }
+          observed.add(fn.functionName)
+          if (range.count > 0) {
             names.add(fn.functionName)
           }
         }
         functions[path] = [...names]
+        observedFunctions[path] = [...observed]
       }
       const observation: TestModuleObservation = {
         functions,
+        observedFunctions,
         reads: [...reads],
         lists: [...lists],
         writes: [...writes],

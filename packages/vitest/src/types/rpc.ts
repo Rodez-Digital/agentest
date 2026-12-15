@@ -22,6 +22,8 @@ import type {
 export interface TestModuleObservation {
   /** Every evaluated module, with the names of its functions that executed. */
   functions: Record<string, string[]>
+  /** Named functions covered by the profiler, including zero calls. */
+  observedFunctions?: Record<string, string[]>
   /** Files read or probed. */
   reads: string[]
   /** Directories listed. */
