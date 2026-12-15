@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { exportBundle, importBundle } from './bundle.ts'
 import { accept, check } from './check.ts'
 import { clockReport, formatClockReport } from './clock.ts'
 import { loadConfig } from './config.ts'
@@ -29,6 +30,11 @@ const USAGE = `agt: what does this tree still owe?
       Records that the reported weakenings were intended.
   agt init [--directory <dir>] [--claude-code] [--codex] [--mcp]
       Connects agents to agt. --directory is where the Vitest config lives, if not the repository root.
+  agt evidence export --output <file> [--producer <name>]
+      Packs this ledger's passing proofs, with the sources they were earned on, into a bundle.
+  agt evidence import <file>
+      Adds a bundle's proofs. They are claims: agt check re-runs a sample of the ones it reuses, and
+      one refuted proof revokes the whole bundle.
   agt clock [--json]
       Lists where repository code reads the wall clock. Those tests are re-proven every day; pinning
       the clock at these sources (vi.setSystemTime, an injected now()) makes them deterministic.
@@ -64,6 +70,7 @@ export async function main(argv: string[]): Promise<number> {
       output: { type: 'string' },
       project: { type: 'string', multiple: true },
       reason: { type: 'string' },
+      producer: { type: 'string' },
       directory: { type: 'string' },
       'claude-code': { type: 'boolean', default: false },
       codex: { type: 'boolean', default: false },
@@ -197,6 +204,30 @@ export async function main(argv: string[]): Promise<number> {
             : 'nothing to do: pass --claude-code, --codex or --mcp',
         )
         return 0
+      }
+      case 'evidence': {
+        const [action, file] = rest
+        if (action === 'export' && typeof flags.output === 'string') {
+          const output = resolve(cwd, flags.output)
+          const { records } = exportBundle(cwd, output, flags.producer as string | undefined)
+          console.log(
+            flags.json
+              ? JSON.stringify({ output, records })
+              : `wrote ${records} proofs to ${output}`,
+          )
+          return 0
+        }
+        if (action === 'import' && file && !file.startsWith('-')) {
+          const result = importBundle(cwd, resolve(cwd, file))
+          console.log(
+            flags.json
+              ? JSON.stringify(result)
+              : `imported ${result.records} proofs (bundle ${result.bundle.slice(0, 12)}, ${result.status})`,
+          )
+          return 0
+        }
+        console.error('usage: agt evidence export --output <file> | agt evidence import <file>')
+        return 64
       }
       case 'clock': {
         const report = clockReport(new Ledger(openRepository(cwd).store).readAll())

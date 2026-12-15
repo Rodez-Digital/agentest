@@ -145,6 +145,8 @@ export function describeSuspect(reason: Failure['suspects'][number]): string {
       return `environment variable ${reason.name} changed`
     case 'clock-changed':
       return `it read the clock on ${reason.day}, and the day has changed`
+    case 'audit-sample':
+      return `audit: re-running a proof imported in bundle ${reason.bundle.slice(0, 12)}`
     default:
       return reason.kind
   }

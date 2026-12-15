@@ -166,17 +166,31 @@ Rules:
   replaces is kept as an alternate only if it does not hold for those bytes.
 - Strength (§4.2) is always judged against the latest record's baseline and accepted snapshots.
 
-## 8. Sharing and trust (planned)
+## 8. Sharing and trust
 
 Shared records answer "who produced this?" but cannot, by signature alone, answer "was it computed
-honestly?" Any code running in the producing job can report a false verdict. v1 adds:
+honestly?": any code running in the producing job can report a false verdict. Trust therefore comes
+from **audit**, not from the producer.
 
-- SHA-256 everywhere and a record digest, so a record is itself content-addressed;
-- a producer envelope: runner identity, attestation of the producing workflow (e.g. GitHub OIDC
-  claims), and the record digests it covers;
-- **audited evidence**: a verifier re-executes a random sample of shared records on the same bytes
-  and environment. A mismatch revokes every record from that producer. Sampling k of n records
-  catches a producer that falsified a fraction f of them with probability 1 − (1 − f)^k, which lets
-  a consumer choose how much shared evidence to reuse at a stated risk.
+- **Bundle.** `agt evidence export` packs a ledger's passing, settled records (latest and alternates)
+  and the module sources they reference into one gzip JSON file, `format: 'agt-evidence-bundle'`,
+  `version: 1`. Its identity is the SHA-1 of its uncompressed content. Blobs whose text does not hash
+  to their name are dropped on import.
+- **Import.** `agt evidence import` stores the records as alternates (§7) with
+  `origin: { bundle, producer }` and records the bundle as `unaudited`. The producer name is a label,
+  never a credential.
+- **Audit.** A check that would reuse proofs from an unaudited bundle re-runs a random sample of them:
+  at least three, or 5% of those reused, never more than exist. A sampled test refutes its proof if it
+  fails, or if it observes a module, file, directory, variable or process the proof omitted. One
+  refutation revokes the bundle: its records leave the ledger and every test the check reused from it
+  is reported unproven. A sample with no refutation marks the bundle `audited`. If the run is
+  interrupted, nothing reused from an unaudited bundle stands.
+- **Guarantee.** A producer that falsified a fraction f of the proofs a check reuses is caught with
+  probability 1 − (1 − f)^k, for k sampled proofs. A consumer that needs a lower risk raises k.
 
-Until then, shared reports are informational: reading one never makes a local tree proven.
+Planned: SHA-256 and a record digest, a signed producer envelope (runner identity, workflow
+attestation such as GitHub OIDC claims), auditing on every import rather than once per bundle, and a
+reputation per producer so a revocation also distrusts the producer's other bundles.
+
+Until a bundle is audited, a shared report read through Team stays informational: reading one never
+makes a local tree proven.

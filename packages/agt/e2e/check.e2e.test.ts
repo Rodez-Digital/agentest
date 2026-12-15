@@ -1,4 +1,5 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   mkdirSync,
   mkdtempSync,
@@ -11,6 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
 // Runs the real CLI against a real repository. Needs `dist` of vitest and agt, so it has its own config.
@@ -206,6 +208,7 @@ test('traces an impact through Vite and TypeScript aliases and agrees with a ful
       join(project, 'vitest.config.mjs'),
       `
       import { fileURLToPath } from 'node:url'
+import { gunzipSync, gzipSync } from 'node:zlib'
       export default {
         resolve: {
           alias: { '@rates': fileURLToPath(new URL('./rates.ts', import.meta.url)) },
@@ -639,6 +642,69 @@ test('only repository code reading the real clock makes a proof expire with its 
   }
 })
 
+test('imported proofs are audited by a re-run sample, and one refuted proof revokes the bundle', () => {
+  const fill = (project: string, value: number) => {
+    writeFileSync(join(project, 'value.mjs'), `export function value() { return ${value} }\n`)
+    for (const name of ['t1', 't2', 't3', 't4']) {
+      writeFileSync(
+        join(project, `${name}.test.mjs`),
+        `import { expect, test } from 'vitest'\nimport { value } from './value.mjs'\ntest('${name}', () => expect(value()).toBe(1))`,
+      )
+    }
+  }
+  const evidence = (project: string, ...args: string[]) =>
+    spawnSync(process.execPath, [bin, 'evidence', ...args, '--json'], {
+      cwd: project,
+      encoding: 'utf8',
+    })
+  const producer = vitestProject()
+  const honest = vitestProject()
+  const victim = vitestProject()
+  try {
+    fill(producer, 1)
+    expect(agtIn(producer, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 4 } })
+    const bundle = join(producer, 'proofs.agtev')
+    expect(JSON.parse(evidence(producer, 'export', '--output', bundle).stdout).records).toBe(4)
+
+    // Same bytes elsewhere: a sample of three runs, the fourth proof is reused, the bundle is audited.
+    fill(honest, 1)
+    expect(JSON.parse(evidence(honest, 'import', bundle).stdout)).toMatchObject({
+      records: 4,
+      status: 'unaudited',
+    })
+    const audit = agtIn(honest, 'check')
+    expect(audit.verdict).toMatchObject({ verdict: 'proven', tests: { ran: 3, reused: 1 } })
+    expect(agtIn(honest, 'check').verdict).toMatchObject({ tests: { ran: 0, reused: 4 } })
+    expect(JSON.parse(evidence(honest, 'import', bundle).stdout).status).toBe('audited')
+
+    // A forged bundle claims the tests pass on bytes where they fail.
+    fill(victim, 2)
+    const forged = JSON.parse(gunzipSync(readFileSync(bundle)).toString('utf8'))
+    const victimHash = createHash('sha1')
+      .update(readFileSync(join(victim, 'value.mjs')))
+      .digest('hex')
+    for (const record of forged.records) {
+      record.modules['value.mjs'].hash = victimHash
+    }
+    const forgedFile = join(victim, 'forged.agtev')
+    writeFileSync(forgedFile, gzipSync(JSON.stringify(forged)))
+    evidence(victim, 'import', forgedFile)
+    const caught = agtIn(victim, 'check')
+    expect(caught.status).toBe(1)
+    expect(caught.verdict.tests).toMatchObject({ ran: 3, reused: 1 })
+    expect(caught.verdict.unproven).toEqual([
+      expect.objectContaining({ reason: expect.stringContaining('revoked by audit') }),
+    ])
+    expect(JSON.parse(evidence(victim, 'import', forgedFile).stdout).status).toBe('revoked')
+    // Revoked proofs are gone: the fourth test now runs and fails like the others.
+    expect(agtIn(victim, 'check').verdict).toMatchObject({ verdict: 'failing', tests: { ran: 4 } })
+  } finally {
+    for (const project of [producer, honest, victim]) {
+      rmSync(project, { recursive: true, force: true })
+    }
+  }
+})
+
 test('when no configured engine can produce a result, the check could not run', () => {
   const project = browserOnlyProject()
   try {
@@ -834,6 +900,7 @@ test('discovered specs outside the repository are never silently proven', () => 
       join(project, 'vitest.config.mjs'),
       `
       import { fileURLToPath } from 'node:url'
+import { gunzipSync, gzipSync } from 'node:zlib'
       export default { test: { projects: [{
         root: fileURLToPath(new URL('../outside/', import.meta.url)),
         test: { name: 'outside', include: ['*.test.mjs'] },

@@ -32,6 +32,17 @@ function writeAtomic(path: string, data: string | Buffer): void {
   renameSync(temporary, path)
 }
 
+/** What is known about a bundle of proofs imported from another machine. */
+export interface BundleState {
+  id: string
+  producer: string
+  importedAt: string
+  records: number
+  /** Unaudited proofs are reused only alongside a re-run sample; revoked ones never again. */
+  status: 'unaudited' | 'audited' | 'revoked'
+  audit?: { at: string; sampled: number; reason?: string }
+}
+
 export interface Repository {
   root: string
   store: string
@@ -167,6 +178,7 @@ export class WorkingTree implements TreeView {
 export class Ledger {
   private evidenceDir: string
   private alternateDir: string
+  private bundleDir: string
   private blobDir: string
 
   /** Earlier passing proofs kept per test file, newest first. Enough for a few branches and reverts. */
@@ -175,6 +187,7 @@ export class Ledger {
   constructor(store: string) {
     this.evidenceDir = join(store, 'evidence')
     this.alternateDir = join(store, 'alternates')
+    this.bundleDir = join(store, 'bundles')
     this.blobDir = join(store, 'blobs')
     mkdirSync(this.evidenceDir, { recursive: true })
     mkdirSync(this.blobDir, { recursive: true })
@@ -211,6 +224,30 @@ export class Ledger {
     for (const extra of this.alternates(record.id).slice(Ledger.MAX_ALTERNATES)) {
       rmSync(join(dir, `${sha1(JSON.stringify(extra)).slice(0, 20)}.json`), { force: true })
     }
+  }
+
+  /** Every alternate in the ledger, for bundle export and revocation. */
+  allAlternates(): Evidence[] {
+    let ids: string[]
+    try {
+      ids = readdirSync(this.alternateDir)
+    } catch {
+      return []
+    }
+    return ids.flatMap((id) => this.alternates(id))
+  }
+
+  readBundle(id: string): BundleState | undefined {
+    try {
+      return JSON.parse(readFileSync(join(this.bundleDir, `${id}.json`), 'utf8')) as BundleState
+    } catch {
+      return undefined
+    }
+  }
+
+  writeBundle(state: BundleState): void {
+    mkdirSync(this.bundleDir, { recursive: true })
+    writeAtomic(join(this.bundleDir, `${state.id}.json`), JSON.stringify(state))
   }
 
   /** Removes the alternates `superseded` returns true for. */

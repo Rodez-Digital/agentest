@@ -43,6 +43,8 @@ export interface Evidence {
   snapshots: Record<string, string>
   skipped: string[]
   durationMs: number
+  /** Set on a proof imported from another machine: the bundle it came in and who produced it. */
+  origin?: { bundle: string; producer: string }
 }
 
 export type ImpactStep =
@@ -71,6 +73,7 @@ export type Reason =
   | { kind: 'dependency-path'; path: ImpactStep[]; snapshot?: 'before' }
   | { kind: 'load-probe'; file: string }
   | { kind: 'unobserved-suite'; suite: SuiteName }
+  | { kind: 'audit-sample'; bundle: string }
 
 export type SuiteName = 'vitest' | 'playwright'
 

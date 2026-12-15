@@ -1,6 +1,7 @@
 import type { TestModule, TestModuleObservation, TestSpecification, Vitest } from 'vitest/node'
 import type { TreeView } from './assess.ts'
 import type { MemoryBudget } from './coordination.ts'
+import type { BundleState } from './ledger.ts'
 import type {
   Evidence,
   Failure,
@@ -11,6 +12,7 @@ import type {
   Verdict,
   Weakening,
 } from './types.ts'
+import { randomInt } from 'node:crypto'
 import { appendFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { Writable } from 'node:stream'
@@ -303,25 +305,34 @@ const OUTCOME_REASONS = new Set<Reason['kind']>(['failed-last-run', 'unproven-la
  * them, and an older pass must not hide a flaky failure.
  */
 export function alternateProof(
-  head: Evidence,
+  head: Evidence | undefined,
   headReasons: Reason[],
   alternates: Evidence[],
   assessor: Assessor,
+  revoked: (bundle: string) => boolean = () => false,
 ): Evidence | undefined {
-  if (headReasons.every((reason) => OUTCOME_REASONS.has(reason.kind))) {
+  if (head && headReasons.every((reason) => OUTCOME_REASONS.has(reason.kind))) {
     return
   }
   for (const record of alternates) {
     if (record.outcome !== 'passed' || record.pending) {
       continue
     }
+    if (record.origin && revoked(record.origin.bundle)) {
+      continue
+    }
     if (assessor.assess(record).length === 0) {
       // Strength is judged against the test's history, which only the latest record carries.
-      return { ...record, baseline: head.baseline, snapshots: head.snapshots }
+      return head ? { ...record, baseline: head.baseline, snapshots: head.snapshots } : record
     }
     // A candidate that does not hold says nothing about this tree, including about loads.
     assessor.forget(record)
   }
+}
+
+/** How many of an unaudited bundle's reused proofs one check re-runs. */
+export function auditSampleSize(reused: number, minimum = 3, fraction = 0.05): number {
+  return Math.min(reused, Math.max(minimum, Math.ceil(reused * fraction)))
 }
 
 function planOwed(
@@ -331,7 +342,8 @@ function planOwed(
   root: string,
   assessor: Assessor,
   all: boolean,
-): { owed: Map<string, Owed>; proofs: Map<string, Evidence> } {
+  bundles: BundleTrust,
+): { owed: Map<string, Owed>; proofs: Map<string, Evidence>; audited: Map<string, Evidence> } {
   const owed = new Map<string, Owed>()
   const proofs = new Map<string, Evidence>()
   const byId = new Map<string, Omit<Owed, 'reasons'>>()
@@ -344,19 +356,38 @@ function planOwed(
     byId.set(id, { specification, test })
     const record = evidence.get(id)
     let reasons: Reason[] = record ? assessor.assess(record) : [{ kind: 'no-evidence' }]
-    if (record && reasons.length > 0) {
-      const proof = alternateProof(record, reasons, alternates(id), assessor)
+    if (reasons.length > 0) {
+      const proof = alternateProof(record, reasons, alternates(id), assessor, bundles.revoked)
       if (proof) {
         proofs.set(id, proof)
-        assessor.forget(record)
+        if (record) {
+          assessor.forget(record)
+        }
         assessor.noteProof(proof)
         reasons = []
       }
-    } else if (record && reasons.length === 0) {
+    } else if (record) {
       assessor.noteProof(record)
     }
     if (reasons.length > 0 || all) {
       owed.set(id, { specification, test, reasons })
+    }
+  }
+
+  // An imported proof is a claim. Until its bundle has been audited, a random sample of the proofs this
+  // check would reuse from it runs again; the run decides whether the rest may stand.
+  const audited = new Map<string, Evidence>()
+  const byBundle = new Map<string, string[]>()
+  for (const [id, proof] of proofs) {
+    if (proof.origin && bundles.unaudited(proof.origin.bundle) && !owed.has(id)) {
+      byBundle.set(proof.origin.bundle, [...(byBundle.get(proof.origin.bundle) ?? []), id])
+    }
+  }
+  for (const [bundle, ids] of byBundle) {
+    for (const id of shuffle(ids).slice(0, auditSampleSize(ids.length))) {
+      const entry = byId.get(id)!
+      audited.set(id, proofs.get(id)!)
+      owed.set(id, { ...entry, reasons: [{ kind: 'audit-sample', bundle }] })
     }
   }
   for (const [id, reason] of assessor.loadProbes(new Set(owed.keys()))) {
@@ -365,7 +396,112 @@ function planOwed(
       owed.set(id, { ...entry, reasons: [reason] })
     }
   }
-  return { owed, proofs }
+  return { owed, proofs, audited }
+}
+
+interface BundleTrust {
+  revoked: (bundle: string) => boolean
+  unaudited: (bundle: string) => boolean
+}
+
+function shuffle<T>(items: T[]): T[] {
+  const out = [...items]
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1)
+    ;[out[i], out[j]] = [out[j]!, out[i]!]
+  }
+  return out
+}
+
+/**
+ * Compares a re-run sample with the proof it was drawn from. The proof claimed the test passes and
+ * depends on nothing beyond what it lists; a failure, or a dependency it omitted, refutes the claim.
+ */
+export function refutes(claimed: Evidence, observed: Evidence | undefined): string | undefined {
+  if (!observed) {
+    return 'the sampled test did not produce a result'
+  }
+  if (observed.outcome !== 'passed') {
+    return `${observed.test} failed on bytes the imported proof claimed it passed on`
+  }
+  for (const [kind, now, then] of [
+    ['module', observed.modules, claimed.modules],
+    ['file read', observed.reads, claimed.reads],
+    ['directory listing', observed.lists, claimed.lists],
+    ['environment variable', observed.env, claimed.env],
+  ] as const) {
+    const omitted = Object.keys(now).find((name) => !(name in then))
+    if (omitted !== undefined) {
+      return `${observed.test} depends on ${kind} ${omitted}, which the imported proof omitted`
+    }
+  }
+  if (observed.processes.length > 0 && claimed.processes.length === 0) {
+    return `${observed.test} starts processes the imported proof did not declare`
+  }
+}
+
+/**
+ * Decides each unaudited bundle from its re-run sample. One refuted proof revokes the whole bundle: its
+ * proofs leave the ledger, and the tests this check reused from it are reported unproven. When the run
+ * could not decide (tree changed, runner error), nothing reused from an unaudited bundle stands.
+ */
+function auditBundles(input: {
+  ledger: Ledger
+  audited: Map<string, Evidence>
+  proofs: Map<string, Evidence>
+  recorded: Set<string>
+  evidence: Map<string, Evidence>
+  bundleState: (bundle: string) => BundleState | undefined
+  decided: boolean
+  unproven: Verdict['unproven']
+}): void {
+  const { ledger, audited, proofs, recorded, evidence, bundleState, unproven } = input
+  const refuted = new Map<string, string | undefined>()
+  const sampled = new Map<string, number>()
+  for (const [id, claimed] of audited) {
+    const bundle = claimed.origin!.bundle
+    sampled.set(bundle, (sampled.get(bundle) ?? 0) + 1)
+    if (refuted.get(bundle) === undefined) {
+      refuted.set(bundle, refutes(claimed, recorded.has(id) ? evidence.get(id) : undefined))
+    }
+  }
+  const at = new Date().toISOString()
+  for (const [bundle, reason] of refuted) {
+    const state = bundleState(bundle)!
+    const reusedFrom = [...proofs].filter(
+      ([id, proof]) => proof.origin?.bundle === bundle && !audited.has(id),
+    )
+    if (!input.decided) {
+      for (const [, proof] of reusedFrom) {
+        unproven.push({
+          test: proof.test,
+          reason: 'imported proof not audited: the run was interrupted',
+        })
+      }
+      continue
+    }
+    if (reason === undefined) {
+      ledger.writeBundle({
+        ...state,
+        status: 'audited',
+        audit: { at, sampled: sampled.get(bundle)! },
+      })
+      continue
+    }
+    ledger.writeBundle({
+      ...state,
+      status: 'revoked',
+      audit: { at, sampled: sampled.get(bundle)!, reason },
+    })
+    for (const record of ledger.allAlternates()) {
+      if (record.origin?.bundle === bundle) {
+        ledger.dropAlternates(record.id, (alternate) => alternate.origin?.bundle === bundle)
+      }
+    }
+    for (const [, proof] of reusedFrom) {
+      unproven.push({ test: proof.test, reason: `imported proof revoked by audit: ${reason}` })
+    }
+  }
 }
 
 async function checkOnce(options: CheckOptions, waitedMs: number): Promise<CheckResult> {
@@ -452,13 +588,25 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
     const assessor = new Assessor(tree, environment, state, allModules, (project) =>
       resolvers.get(project),
     )
-    const { owed, proofs } = planOwed(
+    const bundleStates = new Map<string, BundleState | undefined>()
+    const bundleState = (bundle: string) => {
+      if (!bundleStates.has(bundle)) {
+        bundleStates.set(bundle, ledger.readBundle(bundle))
+      }
+      return bundleStates.get(bundle)
+    }
+    const { owed, proofs, audited } = planOwed(
       evidence,
       (id) => ledger.alternates(id),
       specifications,
       root,
       assessor,
       options.all === true,
+      {
+        // A proof whose bundle is not on record was never imported through gt evidence import.
+        revoked: (bundle) => (bundleState(bundle)?.status ?? 'revoked') === 'revoked',
+        unaudited: (bundle) => bundleState(bundle)?.status === 'unaudited',
+      },
     )
     // The record that proves each test for this tree: the latest one, an alternate, or a new run.
     const current = new Map(evidence)
@@ -531,6 +679,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         }
       }
       const finished = new Set<string>()
+      const recorded = new Set<string>()
       for (const module of run.testModules) {
         const diagnostic = module.diagnostic()
         workerTotalsMs.prepare += diagnostic.prepareDuration
@@ -588,6 +737,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         }
         if (!stateChanged) {
           ledger.write(record)
+          recorded.add(id)
           evidence.set(id, record)
           current.set(id, record)
           // The replaced proof stays usable for the bytes it was earned on; proofs for these bytes
@@ -618,6 +768,16 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       if (stateChanged) {
         unproven.push({ test: '(run)', reason: 'working tree changed while Vitest ran' })
       }
+      auditBundles({
+        ledger,
+        audited,
+        proofs,
+        recorded,
+        evidence,
+        bundleState,
+        decided: !stateChanged && !interrupted,
+        unproven,
+      })
     }
 
     for (const record of current.values()) {
