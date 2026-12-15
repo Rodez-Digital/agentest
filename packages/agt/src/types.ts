@@ -29,6 +29,8 @@ export interface Evidence {
   modules: Record<string, ModuleDependency>
   /** Environment variables read, by hash of the value. Values are never stored. */
   env: Record<string, string | null>
+  /** UTC day (YYYY-MM-DD) of a run in which repository code read the wall clock; the proof expires with it. */
+  clock?: string
   assertions: Record<string, number>
   /**
    * The strongest each test has been: rises by itself, falls only through `agt accept`. A rerun
@@ -55,6 +57,7 @@ export type Reason =
   | { kind: 'unproven-last-run' }
   | { kind: 'environment-changed' }
   | { kind: 'env-changed'; name: string }
+  | { kind: 'clock-changed'; day: string }
   | { kind: 'opaque-tree-changed'; process: string }
   | { kind: 'test-changed'; file: string }
   | { kind: 'read-changed'; file: string }

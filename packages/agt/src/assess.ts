@@ -21,9 +21,16 @@ export interface TreeView {
   blob: (hash: string) => string | null
   /** Hash of an environment variable, as workers will see it. */
   env: (name: string) => string | null
+  /** Today as a UTC day (YYYY-MM-DD). Defaults to the system clock. */
+  day?: () => string
 }
 
 const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/
+
+/** The UTC calendar day of a timestamp, the granularity at which clock reads expire a proof. */
+export function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10)
+}
 
 interface BindingUse {
   functions: Set<string>
@@ -128,6 +135,12 @@ export class Assessor {
     }
     if (evidence.processes.length > 0 && evidence.state !== this.state) {
       reasons.push({ kind: 'opaque-tree-changed', process: evidence.processes[0]! })
+    }
+    if (evidence.clock !== undefined) {
+      const today = this.tree.day?.() ?? utcDay(Date.now())
+      if (evidence.clock !== today) {
+        reasons.push({ kind: 'clock-changed', day: evidence.clock })
+      }
     }
     for (const [name, hash] of Object.entries(evidence.env)) {
       if (this.tree.env(name) !== hash) {

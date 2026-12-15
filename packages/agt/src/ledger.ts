@@ -83,9 +83,9 @@ export function environmentId(
   extraFiles: readonly string[] = [],
   directory = '',
 ): string {
-  // Older evidence could omit temp paths or come from a run with unhandled errors.
+  // Older evidence could omit temp paths, unhandled errors or clock reads.
   const hash = createHash('sha1').update(
-    `observer-v2 proof-v2 ${process.version} ${process.platform} ${process.arch} ${directory}`,
+    `observer-v3 proof-v2 ${process.version} ${process.platform} ${process.arch} ${directory}`,
   )
   const projectFiles = git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
     .split('\0')

@@ -14,7 +14,7 @@ import type {
 import { appendFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { Writable } from 'node:stream'
-import { Assessor } from './assess.ts'
+import { Assessor, utcDay } from './assess.ts'
 import { withWorktreeLock, workerBudget } from './coordination.ts'
 import { impactResolver } from './impact-resolution.ts'
 import { captureState, environmentId, Ledger, openRepository, sha1, WorkingTree } from './ledger.ts'
@@ -234,6 +234,7 @@ function buildEvidence(input: {
       lists,
       modules,
       env,
+      ...(observation.clock && { clock: utcDay(input.startedAt) }),
       assertions: observation.assertions,
       baseline: nextBaseline(input.previous?.baseline, observation.assertions),
       snapshots: nextSnapshots(input.previous?.snapshots, reads),

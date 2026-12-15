@@ -286,6 +286,18 @@ describe('a data change in a hub module', () => {
   })
 })
 
+describe('the wall clock', () => {
+  const at = (day: string) => ({ ...fakeTree({}), day: () => day })
+  test('a proof that read the clock expires with its day; one that did not never does', () => {
+    const read = evidence({}, { clock: '2026-12-15' })
+    expect(new Assessor(at('2026-12-15'), 'env', 'st', []).assess(read)).toEqual([])
+    expect(new Assessor(at('2026-12-16'), 'env', 'st', []).assess(read)).toEqual([
+      { kind: 'clock-changed', day: '2026-12-15' },
+    ])
+    expect(new Assessor(at('2026-12-16'), 'env', 'st', []).assess(evidence({}))).toEqual([])
+  })
+})
+
 describe('code that runs at load', () => {
   test('owes tests that load a class whose base class changed', () => {
     const before = `

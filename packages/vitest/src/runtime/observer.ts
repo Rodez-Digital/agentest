@@ -105,6 +105,61 @@ function wrapWorker(target: Record<string, any>, sink: () => Sink): void {
   }
 }
 
+let clockRead = false
+
+/** `file:///x/y.ts:1:2`, `/x/y.ts:1:2` or `C:\x\y.ts:1:2` at the end of a stack frame. */
+const FRAME_PATH = /\(?((?:file:\/\/)?[^\s()]+?):\d+:\d+\)?$/
+
+/**
+ * The wall clock is an input like a file: a test that compares against "now" can pass today and fail
+ * tomorrow on the same bytes. Only reads made by repository code count; a library that checks expiry
+ * internally does not make every test that uses it a clock reader.
+ */
+function noteClockRead(wrapper: Function): void {
+  if (clockRead) {
+    return
+  }
+  // The stack starts at whoever called `Date`: the wrapper's own frames are left out.
+  const holder: { stack?: string } = {}
+  Error.captureStackTrace(holder, wrapper)
+  for (const line of (holder.stack ?? '').split('\n').slice(1)) {
+    const raw = FRAME_PATH.exec(line.trim())?.[1]
+    if (!raw || raw.startsWith('node:')) {
+      continue
+    }
+    const path = normalizePath(raw.startsWith('file:') ? new URL(raw) : raw)
+    // The caller decides: repository code counts; a library or the runner itself (fake timers read the
+    // real clock when they install) does not.
+    clockRead =
+      path !== null && !path.includes('/vitest/dist/') && !path.includes('/packages/vitest/')
+    return
+  }
+}
+
+function observeClock(): void {
+  const RealDate = globalThis.Date
+  const now = function now() {
+    noteClockRead(now)
+    return RealDate.now()
+  }
+  const traps: ProxyHandler<DateConstructor> = {
+    construct(target, args, newTarget) {
+      if (args.length === 0) {
+        noteClockRead(traps.construct!)
+      }
+      return Reflect.construct(target, args, newTarget)
+    },
+    apply(target, self, args) {
+      noteClockRead(traps.apply!)
+      return Reflect.apply(target, self, args)
+    },
+    get(target, key, receiver) {
+      return key === 'now' ? now : Reflect.get(target, key, receiver)
+    },
+  }
+  globalThis.Date = new Proxy(RealDate, traps)
+}
+
 let reads: Sink = new Set()
 let lists: Sink = new Set()
 let writes: Sink = new Set()
@@ -211,6 +266,7 @@ function installHooks(): void {
   wrapWorker(__require('node:worker_threads'), () => processes)
   syncBuiltinESMExports()
   observeEnv()
+  observeClock()
 }
 
 function scriptPath(url: string): string | null {
@@ -279,9 +335,11 @@ export async function startObserver(config: SerializedConfig): Promise<Observer 
         writes: [...writes],
         env: Object.fromEntries(envReads),
         processes: [...processes],
+        clock: clockRead,
         assertions,
         isolated: config.isolate,
       }
+      clockRead = false
       reads = new Set()
       lists = new Set()
       writes = new Set()

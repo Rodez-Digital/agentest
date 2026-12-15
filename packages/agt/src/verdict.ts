@@ -143,6 +143,8 @@ export function describeSuspect(reason: Failure['suspects'][number]): string {
       return `it runs \`${reason.process}\` and the tree changed`
     case 'env-changed':
       return `environment variable ${reason.name} changed`
+    case 'clock-changed':
+      return `it read the clock on ${reason.day}, and the day has changed`
     default:
       return reason.kind
   }

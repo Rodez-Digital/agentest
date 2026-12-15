@@ -51,6 +51,7 @@ interface Evidence {
     observedFunctions?: string[]         // named functions present in coverage, count ≥ 0
   }>
   env: Record<string, string | null>     // variable → sha1(value); null = read and unset
+  clock?: string                         // UTC day of a run in which repository code read the wall clock
   assertions: Record<string, number>     // per test: assertions made in this run
   baseline: Record<string, number>       // per test: the most it has ever made (§5)
   snapshots: Record<string, string>      // snapshot file → hash as last accepted
@@ -92,6 +93,7 @@ all of them because they name the suspects of a failure.
 4. `environment` differs from the tree's environment identity. → `environment-changed`
 5. `processes` is non-empty and `state` differs from the tree's state. → `opaque-tree-changed`
 6. Any `env` entry differs from the hash of the variable's current value. → `env-changed`
+   `clock` is set and is not today's UTC day. → `clock-changed`
 7. Any `reads` or `lists` entry differs from the tree. → `read-changed`, `listing-changed`
 8. The test file's own hash differs. → `test-changed`
 9. A module in `modules` is absent from the tree. → `module-removed`
@@ -136,6 +138,8 @@ A producer MUST:
   replaced;
 - record a file it read as `null` when it probed and the file did not exist;
 - treat a copy of the whole environment as no read (only direct reads are dependencies);
+- record a clock read when `Date.now()`, `new Date()` or `Date()` is called by repository code, not by a
+  library or by the runner (fake timers replace the clock and are not reads);
 - never store a record for a test file whose observation is missing.
 
 ## 6. The ledger

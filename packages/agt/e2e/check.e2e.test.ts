@@ -1,5 +1,13 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -559,6 +567,52 @@ test('proofs compose: branches, their merge and reverts rerun only what no earli
     expect(ran()).toBe(0) // revert to A: every test has a proof for these bytes
     module('a', 1)
     expect(ran()).toBe(0) // revert to base
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('only repository code reading the real clock makes a proof expire with its day', () => {
+  const project = vitestProject()
+  try {
+    mkdirSync(join(project, 'node_modules/clock-lib'))
+    writeFileSync(
+      join(project, 'node_modules/clock-lib/index.mjs'),
+      'export const expired = (at) => at < Date.now()',
+    )
+    writeFileSync(
+      join(project, 'node_modules/clock-lib/package.json'),
+      '{"name":"clock-lib","type":"module","exports":"./index.mjs"}',
+    )
+    const spec = (name: string, body: string, imports = '') =>
+      writeFileSync(
+        join(project, `${name}.test.mjs`),
+        `import { expect, test, vi } from 'vitest'\n${imports}\ntest('${name}', () => { ${body} })`,
+      )
+    spec('reads', 'expect(new Date().getFullYear()).toBeGreaterThan(2000)')
+    spec('reads-now', 'expect(Date.now()).toBeGreaterThan(0)')
+    spec('library', 'expect(expired(0)).toBe(true)', "import { expired } from 'clock-lib'")
+    spec(
+      'fake',
+      "vi.useFakeTimers(); vi.setSystemTime(new Date('2020-01-01')); expect(new Date().getFullYear()).toBe(2020); vi.useRealTimers()",
+    )
+    spec('fixed', "expect(new Date('2020-01-01').getUTCFullYear()).toBe(2020)")
+    expect(agtIn(project, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 5 } })
+    const store = join(project, '.git', 'agt', 'evidence')
+    const clocks = Object.fromEntries(
+      readdirSync(store).map((file) => {
+        const record = JSON.parse(readFileSync(join(store, file), 'utf8'))
+        return [record.test, record.clock ?? null]
+      }),
+    )
+    const today = new Date().toISOString().slice(0, 10)
+    expect(clocks).toEqual({
+      'reads.test.mjs': today,
+      'reads-now.test.mjs': today,
+      'library.test.mjs': null,
+      'fake.test.mjs': null,
+      'fixed.test.mjs': null,
+    })
   } finally {
     rmSync(project, { recursive: true, force: true })
   }
