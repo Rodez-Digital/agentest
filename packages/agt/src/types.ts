@@ -75,7 +75,13 @@ export interface SuiteTimings {
   runnerMs: number
   evidenceMs: number
   /** Sums across files, so concurrent workers can exceed elapsed runner time. */
-  workerTotalsMs: { prepare: number; environment: number; setup: number; collect: number; tests: number }
+  workerTotalsMs: {
+    prepare: number
+    environment: number
+    setup: number
+    collect: number
+    tests: number
+  }
 }
 
 export type SuiteSummary =

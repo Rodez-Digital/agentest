@@ -43,7 +43,9 @@ function endpoint(tokenName: 'AGT_TEAM_READ_TOKEN' | 'AGT_TEAM_WRITE_TOKEN') {
 }
 
 /** CI can publish a fresh observation of a committed tree, never a proof lifted from an earlier run. */
-export function prepareShare(config: ResolvedConfig): (verdict: Verdict, impact?: ReturnType<typeof sharedImpactMap>) => Promise<void> {
+export function prepareShare(
+  config: ResolvedConfig,
+): (verdict: Verdict, impact?: ReturnType<typeof sharedImpactMap>) => Promise<void> {
   const publish = endpoint('AGT_TEAM_WRITE_TOKEN')
   const repository = process.env.AGT_TEAM_REPOSITORY ?? process.env.GITHUB_REPOSITORY
   if (!repository) {
@@ -54,7 +56,11 @@ export function prepareShare(config: ResolvedConfig): (verdict: Verdict, impact?
   const state = `st_${sha1(commit).slice(0, 20)}`
 
   return async (verdict, impact) => {
-    if (cleanCommit(root) !== commit || verdict.state !== state || (impact && impact.state !== state)) {
+    if (
+      cleanCommit(root) !== commit ||
+      verdict.state !== state ||
+      (impact && impact.state !== state)
+    ) {
       throw new Error('The checkout changed during the check; run again from a clean commit')
     }
     if (verdict.verdict === 'proven' && verdict.tests.ran === 0) {

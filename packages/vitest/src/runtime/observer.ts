@@ -32,14 +32,11 @@ function normalizePath(value: unknown): string | null {
     let path: string
     if (value instanceof URL) {
       path = fileURLToPath(value)
-    }
-    else if (typeof value === 'string') {
+    } else if (typeof value === 'string') {
       path = value.startsWith('file:') ? fileURLToPath(value) : value
-    }
-    else if (Buffer.isBuffer(value)) {
+    } else if (Buffer.isBuffer(value)) {
       path = value.toString()
-    }
-    else {
+    } else {
       return null
     }
     if (!path) {
@@ -50,17 +47,12 @@ function normalizePath(value: unknown): string | null {
       return null
     }
     return absolute
-  }
-  catch {
+  } catch {
     return null
   }
 }
 
-function wrapPathFunctions(
-  target: Record<string, any>,
-  names: string[],
-  sink: () => Sink,
-): void {
+function wrapPathFunctions(target: Record<string, any>, names: string[], sink: () => Sink): void {
   for (const name of names) {
     const original = target[name]
     if (typeof original !== 'function') {
@@ -79,7 +71,15 @@ function wrapPathFunctions(
 }
 
 function wrapProcessFunctions(target: Record<string, any>, sink: () => Sink): void {
-  for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
+  for (const name of [
+    'spawn',
+    'spawnSync',
+    'exec',
+    'execSync',
+    'execFile',
+    'execFileSync',
+    'fork',
+  ]) {
     const original = target[name]
     const wrapped = function (this: unknown, command: unknown, ...rest: unknown[]) {
       const args = Array.isArray(rest[0]) ? ` ${rest[0].join(' ')}` : ''
@@ -100,7 +100,8 @@ let envWrites: Sink = new Set()
 let hooksInstalled = false
 
 /** Set by Vitest or derived from `.env` files, which count as global inputs, so they prove nothing here. */
-const RUNNER_ENV = /^(?:VITEST(?:_.*)?|VITE_.*|NODE_ENV|TEST|DEV|PROD|MODE|BASE_URL|SSR|FORCE_COLOR|FORCE_TTY|NO_COLOR|NODE_OPTIONS|NODE_V8_COVERAGE)$/
+const RUNNER_ENV =
+  /^(?:VITEST(?:_.*)?|VITE_.*|NODE_ENV|TEST|DEV|PROD|MODE|BASE_URL|SSR|FORCE_COLOR|FORCE_TTY|NO_COLOR|NODE_OPTIONS|NODE_V8_COVERAGE)$/
 
 function observeEnv(): void {
   const { createHash } = __require('node:crypto') as typeof import('node:crypto')
@@ -109,7 +110,13 @@ function observeEnv(): void {
   // a test that starts a process is already proven only for the exact tree, so only direct reads count.
   let copying = false
   const note = (target: NodeJS.ProcessEnv, key: string | symbol) => {
-    if (copying || typeof key !== 'string' || envReads.has(key) || envWrites.has(key) || RUNNER_ENV.test(key)) {
+    if (
+      copying ||
+      typeof key !== 'string' ||
+      envReads.has(key) ||
+      envWrites.has(key) ||
+      RUNNER_ENV.test(key)
+    ) {
       return
     }
     const value = target[key]
@@ -160,14 +167,31 @@ function installHooks(): void {
   const { syncBuiltinESMExports } = __require('node:module') as typeof import('node:module')
   wrapPathFunctions(
     fs,
-    ['readFileSync', 'readFile', 'existsSync', 'statSync', 'lstatSync', 'accessSync', 'createReadStream'],
+    [
+      'readFileSync',
+      'readFile',
+      'existsSync',
+      'statSync',
+      'lstatSync',
+      'accessSync',
+      'createReadStream',
+    ],
     () => reads,
   )
   wrapPathFunctions(fs, ['readdirSync', 'readdir', 'opendirSync', 'opendir'], () => lists)
   wrapPathFunctions(fs.promises, ['readFile', 'stat', 'lstat', 'access'], () => reads)
   wrapPathFunctions(fs.promises, ['readdir', 'opendir'], () => lists)
-  const writers = ['writeFile', 'appendFile', 'mkdir', 'rm', 'rmdir', 'unlink', 'rename', 'copyFile']
-  wrapPathFunctions(fs, [...writers, ...writers.map(name => `${name}Sync`)], () => writes)
+  const writers = [
+    'writeFile',
+    'appendFile',
+    'mkdir',
+    'rm',
+    'rmdir',
+    'unlink',
+    'rename',
+    'copyFile',
+  ]
+  wrapPathFunctions(fs, [...writers, ...writers.map((name) => `${name}Sync`)], () => writes)
   wrapPathFunctions(fs.promises, writers, () => writes)
   wrapProcessFunctions(childProcess, () => processes)
   syncBuiltinESMExports()
@@ -201,7 +225,8 @@ export async function startObserver(config: SerializedConfig): Promise<Observer 
   const post = (method: string, params?: object) =>
     new Promise<any>((resolvePost, reject) => {
       session.post(method, params as any, (error: Error | null, result: unknown) =>
-        error ? reject(error) : resolvePost(result))
+        error ? reject(error) : resolvePost(result),
+      )
     })
   await post('Profiler.enable')
   await post('Profiler.startPreciseCoverage', { callCount: true, detailed: false })

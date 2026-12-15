@@ -22,14 +22,12 @@ export function compareStrength(evidence: Evidence): Weakening[] {
     const to = evidence.assertions[test]
     if (skippedNow.has(test)) {
       out.push({ kind: 'test-skipped', file, test })
-    }
-    else if (to === undefined) {
+    } else if (to === undefined) {
       // A failing test throws before its count is recorded; it is reported as a failure instead.
       if (evidence.outcome === 'passed') {
         out.push({ kind: 'test-removed', file, test })
       }
-    }
-    else if (to < from) {
+    } else if (to < from) {
       out.push({ kind: 'assertions-dropped', file, test, from, to })
     }
   }
@@ -88,21 +86,21 @@ export function buildVerdict(input: {
   for (const failure of failures) {
     if (seen.has(failure.group)) {
       copies.push(failure)
-    }
-    else {
+    } else {
       seen.add(failure.group)
       distinct.push(failure)
     }
   }
   const shown = [...distinct, ...copies].slice(0, MAX_FAILURES)
   return {
-    verdict: failures.length > 0
-      ? 'failing'
-      : unproven.length > 0
-        ? 'unproven'
-        : weakened.length > 0
-          ? 'weakened'
-          : 'proven',
+    verdict:
+      failures.length > 0
+        ? 'failing'
+        : unproven.length > 0
+          ? 'unproven'
+          : weakened.length > 0
+            ? 'weakened'
+            : 'proven',
     state: input.state,
     tests: { total: input.total, ran: input.ran, reused: input.reused },
     failures: shown,
@@ -121,22 +119,32 @@ export function exitCode(verdict: Verdict['verdict']): number {
 
 export function describeSuspect(reason: Failure['suspects'][number]): string {
   switch (reason.kind) {
-    case 'function-changed': return `${reason.file}: ${reason.name} changed`
-    case 'binding-used': return `${reason.file}: ${reason.name} via ${reason.usedIn}`
+    case 'function-changed':
+      return `${reason.file}: ${reason.name} changed`
+    case 'binding-used':
+      return `${reason.file}: ${reason.name} via ${reason.usedIn}`
     case 'dependency-path': {
       const path = reason.path
-        .map(step => step.kind === 'test' ? step.file : `${step.file}#${step.symbol}`)
+        .map((step) => (step.kind === 'test' ? step.file : `${step.file}#${step.symbol}`))
         .join(' → ')
       return reason.snapshot === 'before' ? `${path} (before the change)` : path
     }
-    case 'module-changed': return `${reason.file}: ${reason.detail}`
-    case 'module-removed': return `${reason.file}: removed`
-    case 'read-changed': return `${reason.file}: file it reads changed`
-    case 'listing-changed': return `${reason.dir}: directory it lists changed`
-    case 'test-changed': return `${reason.file}: the test itself changed`
-    case 'opaque-tree-changed': return `it runs \`${reason.process}\` and the tree changed`
-    case 'env-changed': return `environment variable ${reason.name} changed`
-    default: return reason.kind
+    case 'module-changed':
+      return `${reason.file}: ${reason.detail}`
+    case 'module-removed':
+      return `${reason.file}: removed`
+    case 'read-changed':
+      return `${reason.file}: file it reads changed`
+    case 'listing-changed':
+      return `${reason.dir}: directory it lists changed`
+    case 'test-changed':
+      return `${reason.file}: the test itself changed`
+    case 'opaque-tree-changed':
+      return `it runs \`${reason.process}\` and the tree changed`
+    case 'env-changed':
+      return `environment variable ${reason.name} changed`
+    default:
+      return reason.kind
   }
 }
 
@@ -147,9 +155,10 @@ export function formatVerdict(v: Verdict): string {
   ]
   if (v.suites && v.suites.length > 1) {
     for (const suite of v.suites) {
-      const detail = suite.verdict === 'unavailable'
-        ? suite.reason
-        : `${suite.tests.ran} ran, ${suite.tests.reused} reused, ${suite.tests.total} total`
+      const detail =
+        suite.verdict === 'unavailable'
+          ? suite.reason
+          : `${suite.tests.ran} ran, ${suite.tests.reused} reused, ${suite.tests.total} total`
       lines.push(`  ${suite.suite}: ${suite.verdict} (${detail})`)
     }
   }
@@ -157,7 +166,7 @@ export function formatVerdict(v: Verdict): string {
     const at = failure.line ? `${failure.file}:${failure.line}` : failure.file
     lines.push('', `FAIL ${at}`, `  ${failure.test}`, `  ${failure.message.split('\n')[0]}`)
     if (failure.diff) {
-      lines.push(...failure.diff.split('\n').map(line => `  ${line}`))
+      lines.push(...failure.diff.split('\n').map((line) => `  ${line}`))
     }
     for (const suspect of failure.suspects.slice(0, 3)) {
       lines.push(`  suspect: ${describeSuspect(suspect)}`)
@@ -167,13 +176,14 @@ export function formatVerdict(v: Verdict): string {
     lines.push('', `${v.omittedFailures} more failures not shown`)
   }
   for (const item of v.weakened) {
-    const what = item.kind === 'test-file-deleted'
-      ? `test file deleted: ${item.file}`
-      : item.kind === 'snapshot-rewritten'
-        ? `snapshot rewritten: ${item.snapshot}`
-        : item.kind === 'assertions-dropped'
-          ? `assertions ${item.from} -> ${item.to}: ${item.file} > ${item.test}`
-          : `${item.kind === 'test-skipped' ? 'now skipped' : 'removed'}: ${item.file} > ${item.test}`
+    const what =
+      item.kind === 'test-file-deleted'
+        ? `test file deleted: ${item.file}`
+        : item.kind === 'snapshot-rewritten'
+          ? `snapshot rewritten: ${item.snapshot}`
+          : item.kind === 'assertions-dropped'
+            ? `assertions ${item.from} -> ${item.to}: ${item.file} > ${item.test}`
+            : `${item.kind === 'test-skipped' ? 'now skipped' : 'removed'}: ${item.file} > ${item.test}`
     lines.push(`WEAKENED ${what}`)
   }
   for (const item of v.unproven) {

@@ -26,8 +26,7 @@ export function loadConfig(cwd: string): ResolvedConfig {
   let config: AgtConfig = {}
   try {
     config = JSON.parse(readFileSync(join(root, CONFIG_FILE), 'utf8')) as AgtConfig
-  }
-  catch (error) {
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw new Error(`cannot read ${CONFIG_FILE}: ${(error as Error).message}`)
     }

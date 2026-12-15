@@ -282,7 +282,8 @@
     },
     {
       // these packages declare vitest as a peer dependency
-      "files": ["packages/{coverage-*,ui,browser,web-worker,browser-*}/**"],
+      // agt consumes Vitest's public API like these packages do.
+      "files": ["packages/{coverage-*,ui,browser,web-worker,browser-*,agt}/**"],
       "rules": {
         "no-restricted-imports": ["error", { "paths": ["path"] }],
       },

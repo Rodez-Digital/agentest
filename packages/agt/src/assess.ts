@@ -2,7 +2,14 @@ import type { Declarations, ModuleChange } from './declarations.ts'
 import type { ImpactResolver } from './impact-resolution.ts'
 import type { ImpactRoute } from './impact.ts'
 import type { Evidence, Reason } from './types.ts'
-import { aliasesIn, diffModule, isModuleLink, mentions, parseDeclarations, privateLiteralReaders } from './declarations.ts'
+import {
+  aliasesIn,
+  diffModule,
+  isModuleLink,
+  mentions,
+  parseDeclarations,
+  privateLiteralReaders,
+} from './declarations.ts'
 import { ImpactGraph } from './impact.ts'
 
 /** The tree as it is now, plus the bytes evidence was recorded against. */
@@ -41,7 +48,10 @@ function observedRoutes(routes: readonly ImpactRoute[], evidence: Evidence, snap
   const reasons: Reason[] = []
   for (const route of routes) {
     const dependency = evidence.modules[route.file]
-    if (!dependency || !(route.atLoad || dependency.executed.some(name => plainName(name) === route.symbol))) {
+    if (
+      !dependency ||
+      !(route.atLoad || dependency.executed.some((name) => plainName(name) === route.symbol))
+    ) {
       continue
     }
     explained.add(`${route.file}\0${route.atLoad ? '(at load)' : route.symbol}`)
@@ -101,7 +111,12 @@ export class Assessor {
       if (!bindings.size) {
         return []
       }
-      previous ??= new ImpactGraph(Object.keys(evidence.modules), priorText, prior, this.resolveForProject(evidence.project))
+      previous ??= new ImpactGraph(
+        Object.keys(evidence.modules),
+        priorText,
+        prior,
+        this.resolveForProject(evidence.project),
+      )
       return observedRoutes(previous.from(file, bindings), evidence, 'before').reasons
     }
     if (evidence.pending) {
@@ -136,9 +151,11 @@ export class Assessor {
       if (hash === null) {
         reasons.push({ kind: 'module-removed', file })
         if (SOURCE.test(file)) {
-          const bindings = new Set([...(prior(file) ?? [])]
-            .filter(([, declaration]) => declaration.kind !== 'statement')
-            .map(([symbol]) => symbol))
+          const bindings = new Set(
+            [...(prior(file) ?? [])]
+              .filter(([, declaration]) => declaration.kind !== 'statement')
+              .map(([symbol]) => symbol),
+          )
           reasons.push(...before(file, bindings))
         }
       } else if (file === evidence.test) {
@@ -186,7 +203,7 @@ export class Assessor {
     const dependency = evidence.modules[file]!
     if (known.literalRoutes && dependency.observedFunctions) {
       const observed = new Set(dependency.observedFunctions)
-      if (known.literalRoutes.every(route => observed.has(route.symbol))) {
+      if (known.literalRoutes.every((route) => observed.has(route.symbol))) {
         return observedRoutes(known.literalRoutes, evidence).reasons
       }
     }
@@ -249,29 +266,38 @@ export class Assessor {
     }
     const earlier = parseDeclarations(old, file)
     const change = diffModule(earlier, current)
-    const removed = new Set([...earlier].filter(([symbol, declaration]) =>
-      declaration.kind !== 'statement' && !current.has(symbol),
-    ).map(([symbol]) => symbol))
+    const removed = new Set(
+      [...earlier]
+        .filter(([symbol, declaration]) => declaration.kind !== 'statement' && !current.has(symbol))
+        .map(([symbol]) => symbol),
+    )
     if (change.loadTime === null && change.affected.size > 0) {
       let graph = this.impact.get(project)
       if (!graph) {
-        graph = new ImpactGraph(this.allModules, path => this.tree.text(path), path => this.parsed(path), this.resolveForProject(project))
+        graph = new ImpactGraph(
+          this.allModules,
+          (path) => this.tree.text(path),
+          (path) => this.parsed(path),
+          this.resolveForProject(project),
+        )
         this.impact.set(project, graph)
       }
       this.collectUses(file, change.affected, uses)
-      const live = new Set([...change.changed].filter(symbol => current.has(symbol)))
+      const live = new Set([...change.changed].filter((symbol) => current.has(symbol)))
       const readers = privateLiteralReaders(old, text, file, change.changed)
-      const literalRoutes = readers && [...readers].flatMap(([literal, names]) =>
-        [...names].map((symbol): ImpactRoute => ({
-          file,
-          symbol,
-          atLoad: false,
-          path: [
-            { file, symbol: literal, kind: 'change' },
-            { file, symbol, kind: 'execution' },
-          ],
-        })),
-      )
+      const literalRoutes =
+        readers &&
+        [...readers].flatMap(([literal, names]) =>
+          [...names].map((symbol): ImpactRoute => ({
+            file,
+            symbol,
+            atLoad: false,
+            path: [
+              { file, symbol: literal, kind: 'change' },
+              { file, symbol, kind: 'execution' },
+            ],
+          })),
+        )
       return { change, detail: '', uses, removed, literalRoutes, routes: graph.from(file, live) }
     }
     return { change, detail: '', uses, removed }

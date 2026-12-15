@@ -2,7 +2,15 @@ import type { TreeView } from './assess.ts'
 import type { Evidence } from './types.ts'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join, resolve } from 'node:path'
 
 function sha1(data: string | Buffer): string {
@@ -37,7 +45,9 @@ export function openRepository(cwd: string): Repository {
 
 export function cleanCommit(root: string): string {
   const commit = git(root, 'rev-parse', '--verify', 'HEAD').trim()
-  if (git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none')) {
+  if (
+    git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none')
+  ) {
     throw new Error('Shared checks require a clean Git checkout')
   }
   return commit
@@ -53,34 +63,39 @@ export function captureState(root: string): string {
     hash.update(entry.slice(0, 3)).update(path)
     try {
       hash.update(readFileSync(join(root, path)))
-    }
-    catch {
+    } catch {
       hash.update('\0absent')
     }
   }
   return `st_${hash.digest('hex').slice(0, 20)}`
 }
 
-const GLOBAL_INPUT
-  = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|\.npmrc|\.nvmrc|\.node-version|(?:ts|js)config[^/]*\.json|\.env[^/]*|(?:vitest|vite)\.(?:config|workspace)\.[^/]+)$/
+const GLOBAL_INPUT =
+  /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|\.npmrc|\.nvmrc|\.node-version|(?:ts|js)config[^/]*\.json|\.env[^/]*|(?:vitest|vite)\.(?:config|workspace)\.[^/]+)$/
 
 /**
  * Inputs no observation can see, because Vite reads them outside any worker or the test inherits them.
  * A change owes everything. The working directory is one: a test can pass from one directory and fail
  * from another.
  */
-export function environmentId(root: string, extraFiles: readonly string[] = [], directory = ''): string {
+export function environmentId(
+  root: string,
+  extraFiles: readonly string[] = [],
+  directory = '',
+): string {
   // Older evidence could omit temp paths or come from a run with unhandled errors.
-  const hash = createHash('sha1').update(`observer-v2 proof-v2 ${process.version} ${process.platform} ${process.arch} ${directory}`)
+  const hash = createHash('sha1').update(
+    `observer-v2 proof-v2 ${process.version} ${process.platform} ${process.arch} ${directory}`,
+  )
   const projectFiles = git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
     .split('\0')
-    .filter(path => GLOBAL_INPUT.test(path))
+    .filter((path) => GLOBAL_INPUT.test(path))
   for (const path of [...new Set([...projectFiles, ...extraFiles])].sort()) {
     hash.update(path)
     try {
-      hash.update(readFileSync(join(root, path)))
-    }
-    catch {
+      // `resolve`, not `join`: an extra input outside the repository arrives as an absolute path.
+      hash.update(readFileSync(resolve(root, path)))
+    } catch {
       hash.update('\0absent')
     }
   }
@@ -93,7 +108,10 @@ export class WorkingTree implements TreeView {
   private hashes = new Map<string, string | null>()
   private listings = new Map<string, string | null>()
 
-  constructor(private root: string, private ledger: Ledger) {}
+  constructor(
+    private root: string,
+    private ledger: Ledger,
+  ) {}
 
   private absolute(path: string) {
     return resolve(this.root, path)
@@ -103,8 +121,7 @@ export class WorkingTree implements TreeView {
     if (!this.hashes.has(path)) {
       try {
         this.hashes.set(path, sha1(readFileSync(this.absolute(path))))
-      }
-      catch {
+      } catch {
         this.hashes.set(path, null)
       }
     }
@@ -115,8 +132,7 @@ export class WorkingTree implements TreeView {
     if (!this.listings.has(dir)) {
       try {
         this.listings.set(dir, sha1(readdirSync(this.absolute(dir)).sort().join('\0')))
-      }
-      catch {
+      } catch {
         this.listings.set(dir, null)
       }
     }
@@ -127,8 +143,7 @@ export class WorkingTree implements TreeView {
     if (!this.texts.has(path)) {
       try {
         this.texts.set(path, readFileSync(this.absolute(path), 'utf8'))
-      }
-      catch {
+      } catch {
         this.texts.set(path, null)
       }
     }
@@ -172,8 +187,7 @@ export class Ledger {
       }
       try {
         out.push(JSON.parse(readFileSync(join(this.evidenceDir, file), 'utf8')) as Evidence)
-      }
-      catch {
+      } catch {
         // Unreadable evidence proves nothing; the test simply counts as never run.
       }
     }
@@ -198,23 +212,24 @@ export class Ledger {
   readBlob(hash: string): string | null {
     try {
       return readFileSync(join(this.blobDir, hash), 'utf8')
-    }
-    catch {
+    } catch {
       return null
     }
   }
 
   /** Blobs no evidence refers to can never be compared against again. */
   collectGarbage(): { removed: number; kept: number } {
-    const live = new Set(this.readAll().flatMap(record =>
-      Object.values(record.modules).map(module => module.hash)))
+    const live = new Set(
+      this.readAll().flatMap((record) =>
+        Object.values(record.modules).map((module) => module.hash),
+      ),
+    )
     let removed = 0
     let kept = 0
     for (const blob of readdirSync(this.blobDir)) {
       if (live.has(blob)) {
         kept++
-      }
-      else {
+      } else {
         rmSync(join(this.blobDir, blob), { force: true })
         removed++
       }

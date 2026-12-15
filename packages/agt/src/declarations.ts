@@ -21,10 +21,10 @@ function isPure(node: ts.Node): boolean {
   let pure = true
   const visit = (child: ts.Node): void => {
     if (
-      ts.isCallExpression(child)
-      || ts.isNewExpression(child)
-      || ts.isTaggedTemplateExpression(child)
-      || ts.isAwaitExpression(child)
+      ts.isCallExpression(child) ||
+      ts.isNewExpression(child) ||
+      ts.isTaggedTemplateExpression(child) ||
+      ts.isAwaitExpression(child)
     ) {
       pure = false
       return
@@ -50,11 +50,11 @@ export function parseDeclarations(text: string, path: string): Declarations {
 
   source.forEachChild((node) => {
     if (
-      ts.isInterfaceDeclaration(node)
-      || ts.isTypeAliasDeclaration(node)
-      || node.kind === ts.SyntaxKind.EndOfFileToken
-      || ((ts.isImportDeclaration(node) && node.importClause?.isTypeOnly) === true)
-      || (ts.isExportDeclaration(node) && node.isTypeOnly)
+      ts.isInterfaceDeclaration(node) ||
+      ts.isTypeAliasDeclaration(node) ||
+      node.kind === ts.SyntaxKind.EndOfFileToken ||
+      (ts.isImportDeclaration(node) && node.importClause?.isTypeOnly) === true ||
+      (ts.isExportDeclaration(node) && node.isTypeOnly)
     ) {
       return
     }
@@ -62,11 +62,10 @@ export function parseDeclarations(text: string, path: string): Declarations {
       if (!node.body) {
         return
       }
-      const isDefault = node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)
+      const isDefault = node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
       if (node.name && !isDefault) {
         out.set(node.name.text, { kind: 'function', text: node.getText(source) })
-      }
-      else {
+      } else {
         statement(node)
       }
       return
@@ -80,12 +79,11 @@ export function parseDeclarations(text: string, path: string): Declarations {
       })
       let rest = ''
       for (const member of node.members) {
-        const isMethod
-          = ts.isMethodDeclaration(member) || ts.isGetAccessor(member) || ts.isSetAccessor(member)
+        const isMethod =
+          ts.isMethodDeclaration(member) || ts.isGetAccessor(member) || ts.isSetAccessor(member)
         if (isMethod && member.body && ts.isIdentifier(member.name)) {
           out.set(member.name.text, { kind: 'function', text: member.getText(source) })
-        }
-        else {
+        } else {
           rest += member.getText(source)
         }
       }
@@ -99,14 +97,10 @@ export function parseDeclarations(text: string, path: string): Declarations {
           return
         }
         const initializer = declaration.initializer
-        const isFunction
-          = initializer && (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
+        const isFunction =
+          initializer && (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
         out.set(declaration.name.text, {
-          kind: isFunction
-            ? 'function'
-            : !initializer || isPure(initializer)
-                ? 'data'
-                : 'computed',
+          kind: isFunction ? 'function' : !initializer || isPure(initializer) ? 'data' : 'computed',
           text: declaration.getText(source),
         })
       }
@@ -138,13 +132,20 @@ function privateLiterals(source: ts.SourceFile, changed: ReadonlySet<string>) {
   let masked = ''
   let end = 0
   for (const node of source.statements) {
-    if (!ts.isVariableStatement(node) || node.modifiers?.length
-      || !(node.declarationList.flags & ts.NodeFlags.Const)) {
+    if (
+      !ts.isVariableStatement(node) ||
+      node.modifiers?.length ||
+      !(node.declarationList.flags & ts.NodeFlags.Const)
+    ) {
       continue
     }
     for (const { name, initializer } of node.declarationList.declarations) {
-      if (!ts.isIdentifier(name) || !changed.has(name.text) || !initializer
-        || !(ts.isNumericLiteral(initializer) || ts.isStringLiteral(initializer))) {
+      if (
+        !ts.isIdentifier(name) ||
+        !changed.has(name.text) ||
+        !initializer ||
+        !(ts.isNumericLiteral(initializer) || ts.isStringLiteral(initializer))
+      ) {
         continue
       }
       declarations.add(name)
@@ -159,7 +160,12 @@ function privateLiterals(source: ts.SourceFile, changed: ReadonlySet<string>) {
 }
 
 /** Certifies literal-only edits whose values are read exclusively inside named function bodies. */
-export function privateLiteralReaders(old: string, now: string, file: string, changed: ReadonlySet<string>) {
+export function privateLiteralReaders(
+  old: string,
+  now: string,
+  file: string,
+  changed: ReadonlySet<string>,
+) {
   const parse = (text: string) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest)
   const before = privateLiterals(parse(old), changed)
   const source = parse(now)
@@ -186,13 +192,13 @@ export function privateLiteralReaders(old: string, now: string, file: string, ch
       }
     }
     if (!unknown) {
-      ts.forEachChild(node, child => visit(child, owner))
+      ts.forEachChild(node, (child) => visit(child, owner))
     }
   }
   for (const node of source.statements) {
     if (ts.isFunctionDeclaration(node) && node.name && node.body) {
       const { name, body } = node
-      ts.forEachChild(node, child => visit(child, child === body ? name.text : undefined))
+      ts.forEachChild(node, (child) => visit(child, child === body ? name.text : undefined))
     } else {
       visit(node)
     }
@@ -241,9 +247,9 @@ export function diffModule(before: Declarations, after: Declarations): ModuleCha
     grew = false
     for (const [name, declaration] of after) {
       if (
-        !affected.has(name)
-        && declaration.kind !== 'statement'
-        && mentions(declaration.text, affected)
+        !affected.has(name) &&
+        declaration.kind !== 'statement' &&
+        mentions(declaration.text, affected)
       ) {
         affected.add(name)
         grew = true
@@ -253,7 +259,11 @@ export function diffModule(before: Declarations, after: Declarations): ModuleCha
 
   // A statement that reads an affected binding runs at load for everyone.
   for (const declaration of after.values()) {
-    if (declaration.kind === 'statement' && !isModuleLink(declaration.text) && mentions(declaration.text, affected)) {
+    if (
+      declaration.kind === 'statement' &&
+      !isModuleLink(declaration.text) &&
+      mentions(declaration.text, affected)
+    ) {
       return {
         loadTime: declaration.text.slice(0, 80),
         affected,
@@ -269,8 +279,8 @@ export function diffModule(before: Declarations, after: Declarations): ModuleCha
     loadTime: null,
     affected,
     changed,
-    functions: new Set([...affected].filter(name => kindOf(name) === 'function')),
-    mayBreakLoad: [...affected].some(name => kindOf(name) === 'computed'),
+    functions: new Set([...affected].filter((name) => kindOf(name) === 'function')),
+    mayBreakLoad: [...affected].some((name) => kindOf(name) === 'computed'),
   }
 }
 

@@ -52,9 +52,8 @@ export class ImpactGraph {
 
   private targets(file: string, specifier: string): string[] {
     const aliased = this.resolveImport?.(file, specifier, this.modules)
-    const paths = aliased ?? (/^\.\.?\//.test(specifier)
-      ? [posix.join(posix.dirname(file), specifier)]
-      : [])
+    const paths =
+      aliased ?? (/^\.\.?\//.test(specifier) ? [posix.join(posix.dirname(file), specifier)] : [])
     const alternatives: Record<string, string[]> = {
       '.js': ['.ts', '.tsx'],
       '.jsx': ['.ts', '.tsx'],
@@ -66,7 +65,9 @@ export class ImpactGraph {
       return [
         path,
         ...extensions.flatMap((ext) => [`${path}${ext}`, `${path}/index${ext}`]),
-        ...(alternatives[extension] ?? []).map((ext) => `${path.slice(0, -extension.length)}${ext}`),
+        ...(alternatives[extension] ?? []).map(
+          (ext) => `${path.slice(0, -extension.length)}${ext}`,
+        ),
       ]
     })
     return candidates.filter((candidate) => this.modules.has(candidate))
@@ -234,8 +235,7 @@ export class ImpactGraph {
           const step = { kind: item.kind, file: item.binding.file, symbol: item.binding.symbol }
           if (path[0]?.file !== step.file || path[0]?.symbol !== step.symbol) {
             path.unshift(step)
-          }
-          else if (step.kind === 'change') {
+          } else if (step.kind === 'change') {
             path[0].kind = 'change'
           }
         }

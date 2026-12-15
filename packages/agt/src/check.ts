@@ -1,7 +1,16 @@
 import type { TestModule, TestModuleObservation, TestSpecification, Vitest } from 'vitest/node'
 import type { TreeView } from './assess.ts'
 import type { MemoryBudget } from './coordination.ts'
-import type { Evidence, Failure, Reason, SuiteName, SuiteSummary, SuiteTimings, Verdict, Weakening } from './types.ts'
+import type {
+  Evidence,
+  Failure,
+  Reason,
+  SuiteName,
+  SuiteSummary,
+  SuiteTimings,
+  Verdict,
+  Weakening,
+} from './types.ts'
 import { appendFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { Writable } from 'node:stream'
@@ -10,7 +19,13 @@ import { withWorktreeLock, workerBudget } from './coordination.ts'
 import { impactResolver } from './impact-resolution.ts'
 import { captureState, environmentId, Ledger, openRepository, sha1, WorkingTree } from './ledger.ts'
 import { checkPlaywright } from './playwright.ts'
-import { buildVerdict, compareStrength, failureGroup, nextBaseline, nextSnapshots } from './verdict.ts'
+import {
+  buildVerdict,
+  compareStrength,
+  failureGroup,
+  nextBaseline,
+  nextSnapshots,
+} from './verdict.ts'
 
 export interface CheckOptions extends MemoryBudget {
   cwd: string
@@ -52,7 +67,12 @@ const MAX_DIFF = 1200
 const discard = () => new Writable({ write: (_chunk, _encoding, done) => done() })
 
 function runnerErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string'
+  ) {
     return error.message
   }
   return typeof error === 'string' ? error : 'unknown runner error'
@@ -65,14 +85,24 @@ function toRelative(root: string, path: string): string | null {
 
 const key = (project: string, test: string) => Ledger.evidenceId(project, test)
 
+/** The files Vite's `loadEnv` reads for a project, present or not; mirrors Vitest's `getEnvFiles`. */
+function viteEnvFiles(config: { envDir?: unknown; mode?: string }): string[] {
+  if (typeof config.envDir !== 'string') {
+    return []
+  }
+  const dir = config.envDir
+  return ['.env', '.env.local', `.env.${config.mode}`, `.env.${config.mode}.local`].map((file) =>
+    join(dir, file),
+  )
+}
+
 function modifiedSince(root: string, paths: Iterable<string>, since: number): string | null {
   for (const path of paths) {
     try {
       if (statSync(join(root, path)).mtimeMs >= since) {
         return path
       }
-    }
-    catch {
+    } catch {
       // Deleted while running is caught by the hash comparison on the next check.
     }
   }
@@ -100,9 +130,11 @@ function buildEvidence(input: {
   previous: Evidence | undefined
 }): Recorded {
   const { root, ledger, tree, observation } = input
-  const written = new Set(observation.writes.map(path => toRelative(root, path)))
+  const written = new Set(observation.writes.map((path) => toRelative(root, path)))
   const inputs = (paths: string[]) =>
-    paths.map(path => toRelative(root, path)).filter(path => path !== null && !written.has(path)) as string[]
+    paths
+      .map((path) => toRelative(root, path))
+      .filter((path) => path !== null && !written.has(path)) as string[]
 
   const reads: Evidence['reads'] = {}
   for (const path of inputs(observation.reads)) {
@@ -162,11 +194,15 @@ function buildEvidence(input: {
       skipped,
       durationMs: input.module.diagnostic().duration,
     },
-    changedDuringRun: modifiedSince(root, [...Object.keys(modules), ...Object.keys(reads)], input.startedAt),
+    changedDuringRun: modifiedSince(
+      root,
+      [...Object.keys(modules), ...Object.keys(reads)],
+      input.startedAt,
+    ),
   }
 }
 
-type ReportedError = {
+interface ReportedError {
   message?: string
   diff?: string
   stacks?: { file: string; line: number }[]
@@ -284,22 +320,40 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
     const state = captureState(root)
     const setupFinished = performance.now()
     const configInputs = vitest.projects
-      .flatMap(project => [...project.config.globalSetup, ...(project.vite.config.configFileDependencies ?? [])])
-      .map(path => toRelative(root, path))
-      .filter(path => path !== null) as string[]
-    const environment = environmentId(root, configInputs, toRelative(root, options.cwd) ?? options.cwd)
+      .flatMap((project) => [
+        ...project.config.globalSetup,
+        ...(project.vite.config.configFileDependencies ?? []),
+      ])
+      .map((path) => toRelative(root, path))
+      .filter((path) => path !== null) as string[]
+    // Vite loads these into `import.meta.env` in the main process, so no worker observes the read, and they
+    // are usually ignored by Git (`.env.local`), so the repository listing misses them too.
+    configInputs.push(
+      ...vitest.projects
+        .flatMap((project) => viteEnvFiles(project.vite.config))
+        .map((path) => toRelative(root, path) ?? path.replaceAll('\\', '/')),
+    )
+    const environment = environmentId(
+      root,
+      configInputs,
+      toRelative(root, options.cwd) ?? options.cwd,
+    )
 
     const specifications = await vitest.globTestSpecifications()
-    const projects = new Map(vitest.projects.map(project => [project.name, project]))
-    const stored = ledger.readAll().filter(record => projects.has(record.project))
-    const evidence = new Map(stored.map(record => [record.id, record]))
-    const allModules = [...new Set(stored.flatMap(record => Object.keys(record.modules)))]
+    const projects = new Map(vitest.projects.map((project) => [project.name, project]))
+    const stored = ledger.readAll().filter((record) => projects.has(record.project))
+    const evidence = new Map(stored.map((record) => [record.id, record]))
+    const allModules = [...new Set(stored.flatMap((record) => Object.keys(record.modules)))]
     const tree = new WorkingTree(root, ledger)
-    const resolvers = new Map(vitest.projects.map(project => [
-      project.name,
-      impactResolver(root, project.vite.config.resolve),
-    ]))
-    const assessor = new Assessor(tree, environment, state, allModules, project => resolvers.get(project))
+    const resolvers = new Map(
+      vitest.projects.map((project) => [
+        project.name,
+        impactResolver(root, project.vite.config.resolve),
+      ]),
+    )
+    const assessor = new Assessor(tree, environment, state, allModules, (project) =>
+      resolvers.get(project),
+    )
     const owed = planOwed(evidence, specifications, root, assessor, options.all === true)
     const owedList = [...owed.values()].map(({ specification, test, reasons }) => ({
       test,
@@ -312,15 +366,17 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
     for (const specification of specifications) {
       const test = toRelative(root, specification.moduleId)
       if (test === null) {
-        unproven.push({ test: specification.moduleId, reason: 'Vitest spec is outside the repository' })
-      }
-      else {
+        unproven.push({
+          test: specification.moduleId,
+          reason: 'Vitest spec is outside the repository',
+        })
+      } else {
         present.add(key(specification.project.name, test))
       }
     }
     const weakened: Weakening[] = stored
-      .filter(record => !present.has(record.id) && record.outcome === 'passed')
-      .map(record => ({ kind: 'test-file-deleted', file: record.test }))
+      .filter((record) => !present.has(record.id) && record.outcome === 'passed')
+      .map((record) => ({ kind: 'test-file-deleted', file: record.test }))
 
     const failures: Failure[] = []
     let ran = 0
@@ -341,9 +397,12 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       }
       const startRun = Date.now()
       runnerStarted = performance.now()
-      const run = owed.size > 0
-        ? await vitest.runTestSpecifications([...owed.values()].map(entry => entry.specification))
-        : { testModules: [], unhandledErrors: [] }
+      const run =
+        owed.size > 0
+          ? await vitest.runTestSpecifications(
+              [...owed.values()].map((entry) => entry.specification),
+            )
+          : { testModules: [], unhandledErrors: [] }
       runnerFinished = performance.now()
       ran = run.testModules.length
 
@@ -365,8 +424,12 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         }
         const id = key(module.project.name, test)
         finished.add(id)
-        const suspects = (owed.get(id)?.reasons ?? []).filter(reason =>
-          reason.kind !== 'no-evidence' && reason.kind !== 'failed-last-run' && reason.kind !== 'unproven-last-run')
+        const suspects = (owed.get(id)?.reasons ?? []).filter(
+          (reason) =>
+            reason.kind !== 'no-evidence' &&
+            reason.kind !== 'failed-last-run' &&
+            reason.kind !== 'unproven-last-run',
+        )
         failures.push(...failuresOf(module, test, root, suspects))
         if (interrupted) {
           continue
@@ -374,7 +437,10 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
 
         const observation = observations.get(id)
         if (!observation) {
-          unproven.push({ test, reason: 'not observed: a VM pool or the V8 coverage provider ran it' })
+          unproven.push({
+            test,
+            reason: 'not observed: a VM pool or the V8 coverage provider ran it',
+          })
           continue
         }
         const moduleState = module.state()
@@ -411,7 +477,10 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         }
       }
       for (const error of run.unhandledErrors) {
-        unproven.push({ test: '(run)', reason: `unhandled error: ${runnerErrorMessage(error).split('\n')[0]}` })
+        unproven.push({
+          test: '(run)',
+          reason: `unhandled error: ${runnerErrorMessage(error).split('\n')[0]}`,
+        })
       }
       if (stateChanged) {
         unproven.push({ test: '(run)', reason: 'working tree changed while Vitest ran' })
@@ -428,13 +497,15 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
     return {
       owed: owedList,
       ...(options.includeObservations && {
-        observed: [...evidence.values()].filter(record => present.has(record.id)).map(record => ({
-          test: record.test,
-          project: record.project,
-          modules: Object.entries(record.modules)
-            .filter(([file]) => file !== record.test)
-            .map(([file, dependency]) => ({ file, functions: dependency.executed })),
-        })),
+        observed: [...evidence.values()]
+          .filter((record) => present.has(record.id))
+          .map((record) => ({
+            test: record.test,
+            project: record.project,
+            modules: Object.entries(record.modules)
+              .filter(([file]) => file !== record.test)
+              .map(([file, dependency]) => ({ file, functions: dependency.executed })),
+          })),
       }),
       timings: {
         setupMs: setupFinished - started,
@@ -451,15 +522,20 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         failures,
         weakened,
         unproven: options.dry
-          ? [...unproven, ...owedList.map(({ test, reasons }) => ({ test, reason: reasons[0]?.kind ?? 'owed' }))]
+          ? [
+              ...unproven,
+              ...owedList.map(({ test, reasons }) => ({
+                test,
+                reason: reasons[0]?.kind ?? 'owed',
+              })),
+            ]
           : unproven,
         workers,
         waitedMs,
         durationMs: finishedAt - started,
       }),
     }
-  }
-  finally {
+  } finally {
     await vitest?.close()
     process.chdir(invokedFrom)
   }
@@ -470,7 +546,11 @@ const runners = {
   playwright: checkPlaywright,
 } satisfies Record<SuiteName, (options: CheckOptions, waitedMs: number) => Promise<CheckResult>>
 
-async function checkSuites(options: CheckOptions, suites: SuiteName[], waitedMs: number): Promise<CheckResult> {
+async function checkSuites(
+  options: CheckOptions,
+  suites: SuiteName[],
+  waitedMs: number,
+): Promise<CheckResult> {
   const started = performance.now()
   const { root } = openRepository(options.cwd)
   const initialState = suites.length > 1 ? captureState(root) : undefined
@@ -483,8 +563,7 @@ async function checkSuites(options: CheckOptions, suites: SuiteName[], waitedMs:
       const { verdict, state, tests, durationMs } = result.verdict
       summaries.push({ suite, verdict, state, tests, durationMs, timings: result.timings })
       results.push(result)
-    }
-    catch (error) {
+    } catch (error) {
       const reason = runnerErrorMessage(error)
       summaries.push({ suite, verdict: 'unavailable', reason })
       unavailable.push({ test: `(${suite})`, reason })
@@ -492,13 +571,13 @@ async function checkSuites(options: CheckOptions, suites: SuiteName[], waitedMs:
   }
   const [firstResult] = results
   if (!firstResult) {
-    throw new Error(unavailable.map(item => `${item.test}: ${item.reason}`).join('; '))
+    throw new Error(unavailable.map((item) => `${item.test}: ${item.reason}`).join('; '))
   }
 
-  const verdicts = results.map(result => result.verdict)
+  const verdicts = results.map((result) => result.verdict)
   const state = initialState ?? firstResult.verdict.state
-  const unproven = [...unavailable, ...verdicts.flatMap(verdict => verdict.unproven)]
-  if (verdicts.some(verdict => verdict.state !== state) || captureState(root) !== state) {
+  const unproven = [...unavailable, ...verdicts.flatMap((verdict) => verdict.unproven)]
+  if (verdicts.some((verdict) => verdict.state !== state) || captureState(root) !== state) {
     unproven.push({ test: '(check)', reason: 'working tree changed while the suites ran' })
   }
   const verdict = buildVerdict({
@@ -506,31 +585,37 @@ async function checkSuites(options: CheckOptions, suites: SuiteName[], waitedMs:
     total: verdicts.reduce((sum, verdict) => sum + verdict.tests.total, 0),
     ran: verdicts.reduce((sum, verdict) => sum + verdict.tests.ran, 0),
     reused: verdicts.reduce((sum, verdict) => sum + verdict.tests.reused, 0),
-    failures: verdicts.flatMap(verdict => verdict.failures),
-    weakened: verdicts.flatMap(verdict => verdict.weakened),
+    failures: verdicts.flatMap((verdict) => verdict.failures),
+    weakened: verdicts.flatMap((verdict) => verdict.weakened),
     unproven,
-    workers: Math.max(...verdicts.map(verdict => verdict.workers)),
+    workers: Math.max(...verdicts.map((verdict) => verdict.workers)),
     waitedMs,
     durationMs: performance.now() - started,
   })
   verdict.omittedFailures += verdicts.reduce((sum, item) => sum + item.omittedFailures, 0)
   verdict.suites = summaries
-  const artifacts = verdicts.flatMap(item => item.artifacts ?? [])
+  const artifacts = verdicts.flatMap((item) => item.artifacts ?? [])
   if (artifacts.length) {
     verdict.artifacts = artifacts
   }
   return {
     verdict,
-    owed: results.flatMap(result => result.owed),
-    ...(options.includeObservations && { observed: results.flatMap(result => result.observed ?? []) }),
+    owed: results.flatMap((result) => result.owed),
+    ...(options.includeObservations && {
+      observed: results.flatMap((result) => result.observed ?? []),
+    }),
   }
 }
 
 /** Answers one question: what does this tree still owe? Runs that, and keeps the proof of the rest. */
 export async function check(options: CheckOptions): Promise<CheckResult> {
   const suites = options.suites === undefined ? ['vitest' as const] : options.suites
-  if (!Array.isArray(suites) || !suites.length || new Set(suites).size !== suites.length
-    || suites.some(suite => !Object.hasOwn(runners, suite))) {
+  if (
+    !Array.isArray(suites) ||
+    !suites.length ||
+    new Set(suites).size !== suites.length ||
+    suites.some((suite) => !Object.hasOwn(runners, suite))
+  ) {
     throw new Error('suites must be a non-empty list of distinct engines: vitest, playwright')
   }
   if (options.dry) {
@@ -538,7 +623,7 @@ export async function check(options: CheckOptions): Promise<CheckResult> {
   }
   const { root, store } = openRepository(options.cwd)
   const lock = join(store, 'locks', `${sha1(root).slice(0, 20)}.lock`)
-  return withWorktreeLock(lock, waitedMs => checkSuites(options, suites, waitedMs))
+  return withWorktreeLock(lock, (waitedMs) => checkSuites(options, suites, waitedMs))
 }
 
 /**
@@ -560,11 +645,13 @@ export function accept(options: { cwd: string; reason: string }): { accepted: nu
       continue
     }
     accepted += weakenings.length
-    appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), reason: options.reason, weakenings })}\n`)
+    appendFileSync(
+      log,
+      `${JSON.stringify({ at: new Date().toISOString(), reason: options.reason, weakenings })}\n`,
+    )
     if (deleted) {
       ledger.remove(record.id)
-    }
-    else {
+    } else {
       ledger.write({
         ...record,
         baseline: { ...record.assertions },

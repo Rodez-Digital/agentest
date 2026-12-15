@@ -1,5 +1,5 @@
-import { parseArgs } from 'node:util'
 import { resolve } from 'node:path'
+import { parseArgs } from 'node:util'
 import { accept, check } from './check.ts'
 import { loadConfig } from './config.ts'
 import { writeGithubSummary } from './github.ts'

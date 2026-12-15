@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -131,36 +131,50 @@ test('keeps evidence for a registered callback that did not execute', () => {
     writeFileSync(join(project, 'package.json'), '{"type":"module"}')
     writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
     const image = join(project, 'image.ts')
-    const source = (width: number) => `const WIDTH = ${width}\nexport function resize() { return WIDTH }`
+    const source = (width: number) =>
+      `const WIDTH = ${width}\nexport function resize() { return WIDTH }`
     writeFileSync(image, source(1000))
-    writeFileSync(join(project, 'registry.ts'), `
+    writeFileSync(
+      join(project, 'registry.ts'),
+      `
       import { resize } from './image'
       export function register(add: (callback: () => number) => void) { add(() => resize()) }
-    `)
-    writeFileSync(join(project, 'registration.test.ts'), `
+    `,
+    )
+    writeFileSync(
+      join(project, 'registration.test.ts'),
+      `
       import { expect, test } from 'vitest'
       import { register } from './registry'
       test('registers a resize callback', () => register(callback => expect(typeof callback).toBe('function')))
-    `)
-    writeFileSync(join(project, 'resize.test.ts'), `
+    `,
+    )
+    writeFileSync(
+      join(project, 'resize.test.ts'),
+      `
       import { expect, test } from 'vitest'
       import { register } from './registry'
       test('resizes to the expected width', () => register(callback => expect(callback()).toBe(1000)))
-    `)
+    `,
+    )
     const baseline = agtIn(project, 'check')
     expect(baseline.verdict).toMatchObject({ verdict: 'proven', tests: { total: 2, ran: 2 } })
     writeFileSync(image, source(900))
-    expect(agtIn(project, 'check', '--dry').verdict.owed).toMatchObject([{
-      test: 'resize.test.ts',
-      reasons: [{
-        kind: 'dependency-path',
-        path: [
-          { kind: 'change', file: 'image.ts', symbol: 'WIDTH' },
-          { kind: 'execution', file: 'image.ts', symbol: 'resize' },
-          { kind: 'test', file: 'resize.test.ts' },
+    expect(agtIn(project, 'check', '--dry').verdict.owed).toMatchObject([
+      {
+        test: 'resize.test.ts',
+        reasons: [
+          {
+            kind: 'dependency-path',
+            path: [
+              { kind: 'change', file: 'image.ts', symbol: 'WIDTH' },
+              { kind: 'execution', file: 'image.ts', symbol: 'resize' },
+              { kind: 'test', file: 'resize.test.ts' },
+            ],
+          },
         ],
-      }],
-    }])
+      },
+    ])
     const incremental = agtIn(project, 'check')
     const full = agtIn(project, 'check', '--all')
     expect(incremental.verdict.tests).toEqual({ total: 2, ran: 1, reused: 1 })
@@ -180,7 +194,9 @@ test('traces an impact through Vite and TypeScript aliases and agrees with a ful
     execFileSync('git', ['init', '-q', project])
     writeFileSync(join(project, 'package.json'), '{"type":"module"}')
     writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
-    writeFileSync(join(project, 'vitest.config.mjs'), `
+    writeFileSync(
+      join(project, 'vitest.config.mjs'),
+      `
       import { fileURLToPath } from 'node:url'
       export default {
         resolve: {
@@ -188,10 +204,15 @@ test('traces an impact through Vite and TypeScript aliases and agrees with a ful
           tsconfigPaths: true,
         },
       }
-    `)
-    writeFileSync(join(project, 'tsconfig.json'), '{"compilerOptions":{"paths":{"@shared/*":["./*"]}}}')
+    `,
+    )
+    writeFileSync(
+      join(project, 'tsconfig.json'),
+      '{"compilerOptions":{"paths":{"@shared/*":["./*"]}}}',
+    )
     const rates = join(project, 'rates.ts')
-    const ratesFile = (rate?: number) => `export const OTHER = 0\n${rate === undefined ? '' : `export const RATE = ${rate}`}`
+    const ratesFile = (rate?: number) =>
+      `export const OTHER = 0\n${rate === undefined ? '' : `export const RATE = ${rate}`}`
     writeFileSync(rates, ratesFile(1))
     writeFileSync(join(project, 'pricing.ts'), 'export * as pricing from "@rates"')
     writeFileSync(
@@ -239,21 +260,32 @@ test('traces an impact through Vite and TypeScript aliases and agrees with a ful
         ],
       },
     ])
-    const text = spawnSync(process.execPath, [bin, 'check', '--dry'], { cwd: project, encoding: 'utf8' })
+    const text = spawnSync(process.execPath, [bin, 'check', '--dry'], {
+      cwd: project,
+      encoding: 'utf8',
+    })
     expect(text.stdout).toMatch(
       /impact: rates\.ts#RATE → pricing\.ts#pricing → checkout\.ts#table → checkout\.ts#quote → quote\.test\.ts/,
     )
     const reportFile = join(project, '.git', 'impact.html')
-    const visual = spawnSync(process.execPath, [bin, 'impact', '--output', reportFile], { cwd: project, encoding: 'utf8' })
+    const visual = spawnSync(process.execPath, [bin, 'impact', '--output', reportFile], {
+      cwd: project,
+      encoding: 'utf8',
+    })
     expect(visual.status, visual.stderr || visual.stdout).toBe(0)
     const html = readFileSync(reportFile, 'utf8')
-    const payload = JSON.parse(html.match(/<script type="application\/json" id="impact-data">([^]*?)<\/script>/)![1]!)
+    const payload = JSON.parse(
+      html.match(/<script type="application\/json" id="impact-data">([^]*?)<\/script>/)![1]!,
+    )
     expect(payload.selected.map((test: { file: string }) => test.file)).toEqual(['quote.test.ts'])
-    expect(payload.observed).toEqual(expect.arrayContaining([
-      expect.objectContaining({ test: 'label.test.ts', modules: expect.arrayContaining([
-        { file: 'checkout.ts', functions: ['label'] },
-      ]) }),
-    ]))
+    expect(payload.observed).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          test: 'label.test.ts',
+          modules: expect.arrayContaining([{ file: 'checkout.ts', functions: ['label'] }]),
+        }),
+      ]),
+    )
     const incremental = agtIn(project, 'check')
     const full = agtIn(project, 'check', '--all')
     expect(incremental.verdict.tests).toEqual({ total: 2, ran: 1, reused: 1 })
@@ -271,18 +303,24 @@ test('traces an impact through Vite and TypeScript aliases and agrees with a ful
 
     writeFileSync(rates, ratesFile())
     const removed = agtIn(project, 'check', '--dry')
-    expect(removed.verdict.owed).toMatchObject([{
-      test: 'quote.test.ts',
-      reasons: expect.arrayContaining([
-        expect.objectContaining({ kind: 'dependency-path', snapshot: 'before' }),
-      ]),
-    }])
+    expect(removed.verdict.owed).toMatchObject([
+      {
+        test: 'quote.test.ts',
+        reasons: expect.arrayContaining([
+          expect.objectContaining({ kind: 'dependency-path', snapshot: 'before' }),
+        ]),
+      },
+    ])
     const partialAfterRemoval = agtIn(project, 'check')
     const fullAfterRemoval = agtIn(project, 'check', '--all')
     expect(partialAfterRemoval.verdict.tests).toEqual({ total: 2, ran: 1, reused: 1 })
     expect(fullAfterRemoval.verdict.tests).toEqual({ total: 2, ran: 2, reused: 0 })
-    expect(partialAfterRemoval.verdict.failures.map((failure: { testFile: string }) => failure.testFile)).toEqual(['quote.test.ts'])
-    expect(fullAfterRemoval.verdict.failures.map((failure: { testFile: string }) => failure.testFile)).toEqual(['quote.test.ts'])
+    expect(
+      partialAfterRemoval.verdict.failures.map((failure: { testFile: string }) => failure.testFile),
+    ).toEqual(['quote.test.ts'])
+    expect(
+      fullAfterRemoval.verdict.failures.map((failure: { testFile: string }) => failure.testFile),
+    ).toEqual(['quote.test.ts'])
     expect(partialAfterRemoval.status).toBe(1)
     expect(fullAfterRemoval.status).toBe(1)
   } finally {
@@ -372,6 +410,134 @@ test('one check runs the configured unit and browser suites', () => {
         { suite: 'playwright', verdict: 'unavailable' },
       ],
     })
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+function browserOnlyProject(): string {
+  const project = mkdtempSync(join(here, '.repo-'))
+  execFileSync('git', ['init', '-q', project])
+  mkdirSync(join(project, 'node_modules'))
+  symlinkSync(resolve(here, '..'), join(project, 'node_modules/agt'), 'junction')
+  writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
+  writeFileSync(join(project, 'agt.config.json'), '{"suites":["playwright"]}')
+  return project
+}
+
+test('skipped, fixme and declared failures do not keep a browser suite unproven', () => {
+  const project = browserOnlyProject()
+  try {
+    writeFileSync(
+      join(project, 'playwright.config.mjs'),
+      `
+      import { defineConfig } from 'agt/browser'
+      export default defineConfig({ testMatch: '**/*.spec.mjs', workers: 1 })
+    `,
+    )
+    writeFileSync(
+      join(project, 'states.spec.mjs'),
+      `
+      import { expect, test } from 'agt/browser'
+      test('passes', () => expect(1).toBe(1))
+      test.skip('skipped', () => {})
+      test.fixme('fixme', () => {})
+      test('declared failure', () => { test.fail(); expect(1).toBe(2) })
+    `,
+    )
+    const result = agtIn(project, 'check')
+    expect(result.verdict?.unproven).toEqual([])
+    expect(result.status).toBe(0)
+    expect(result.verdict).toMatchObject({ verdict: 'proven' })
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('a browser suite that reused a server agt did not start proves nothing', async () => {
+  const foreign = spawn(
+    process.execPath,
+    [
+      '-e',
+      `require('node:http').createServer((q, s) => s.end('foreign')).listen(0, '127.0.0.1', function () { console.log(this.address().port) })`,
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] },
+  )
+  const project = browserOnlyProject()
+  try {
+    const port = await new Promise<number>((done) => {
+      foreign.stdout!.once('data', (chunk) => done(Number(String(chunk).trim())))
+    })
+    const url = `http://127.0.0.1:${port}`
+    writeFileSync(
+      join(project, 'server.mjs'),
+      `
+      import { createServer } from 'node:http'
+      createServer((q, s) => s.end('own')).listen(${port}, '127.0.0.1')
+    `,
+    )
+    writeFileSync(
+      join(project, 'playwright.config.mjs'),
+      `
+      import { defineConfig } from 'agt/browser'
+      export default defineConfig({
+        testMatch: '**/*.spec.mjs',
+        workers: 1,
+        webServer: { command: 'node server.mjs', url: '${url}', reuseExistingServer: true },
+      })
+    `,
+    )
+    writeFileSync(
+      join(project, 'server.spec.mjs'),
+      `
+      import { expect, test } from 'agt/browser'
+      test('server answers', async ({ request }) => {
+        expect((await request.get('${url}')).ok()).toBe(true)
+      })
+    `,
+    )
+    const reused = agtIn(project, 'check')
+    expect(reused.status).toBe(2)
+    expect(reused.verdict.unproven).toEqual([
+      expect.objectContaining({
+        test: '(playwright)',
+        reason: expect.stringContaining('reused a web server'),
+      }),
+    ])
+
+    foreign.kill()
+    await new Promise((done) => foreign.once('exit', done))
+    const own = agtIn(project, 'check')
+    expect(own.verdict?.unproven).toEqual([])
+    expect(own.status).toBe(0)
+  } finally {
+    foreign.kill()
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('an ignored .env file that Vite loads is part of what the tree proved', () => {
+  const project = mkdtempSync(join(here, '.repo-'))
+  try {
+    execFileSync('git', ['init', '-q', project])
+    mkdirSync(join(project, 'node_modules'))
+    symlinkSync(resolve(here, '../../vitest'), join(project, 'node_modules/vitest'), 'junction')
+    writeFileSync(join(project, '.gitignore'), 'node_modules/\n.env.local\n')
+    writeFileSync(join(project, '.env.local'), 'VITE_GREETING=hello\n')
+    writeFileSync(
+      join(project, 'env.test.mjs'),
+      `
+      import { expect, test } from 'vitest'
+      test('greeting', () => expect(import.meta.env.VITE_GREETING).toBe('hello'))
+    `,
+    )
+    expect(agtIn(project, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 1 } })
+    expect(agtIn(project, 'check').verdict).toMatchObject({ tests: { ran: 0, reused: 1 } })
+
+    writeFileSync(join(project, '.env.local'), 'VITE_GREETING=bye\n')
+    const changed = agtIn(project, 'check')
+    expect(changed.verdict).toMatchObject({ tests: { ran: 1, reused: 0 } })
+    expect(changed.status).toBe(1)
   } finally {
     rmSync(project, { recursive: true, force: true })
   }

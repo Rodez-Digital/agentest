@@ -1,6 +1,15 @@
 import type { Evidence, Failure } from '../src/types.ts'
 import { describe, expect, test } from 'vitest'
-import { buildVerdict, compareStrength, exitCode, failureGroup, formatVerdict, MAX_FAILURES, nextBaseline, nextSnapshots } from '../src/verdict.ts'
+import {
+  buildVerdict,
+  compareStrength,
+  exitCode,
+  failureGroup,
+  formatVerdict,
+  MAX_FAILURES,
+  nextBaseline,
+  nextSnapshots,
+} from '../src/verdict.ts'
 
 function evidence(extra: Partial<Evidence>): Evidence {
   return {
@@ -58,8 +67,14 @@ describe('strength', () => {
 
   test('a weakening survives a rerun, because the baseline does', () => {
     const first = evidence({ assertions: { a: 5 }, baseline: nextBaseline(undefined, { a: 5 }) })
-    const weaker = evidence({ assertions: { a: 1 }, baseline: nextBaseline(first.baseline, { a: 1 }) })
-    const rerun = evidence({ assertions: { a: 1 }, baseline: nextBaseline(weaker.baseline, { a: 1 }) })
+    const weaker = evidence({
+      assertions: { a: 1 },
+      baseline: nextBaseline(first.baseline, { a: 1 }),
+    })
+    const rerun = evidence({
+      assertions: { a: 1 },
+      baseline: nextBaseline(weaker.baseline, { a: 1 }),
+    })
     expect(compareStrength(rerun)).toEqual([
       { kind: 'assertions-dropped', file: 't.test.ts', test: 'a', from: 5, to: 1 },
     ])
@@ -91,19 +106,25 @@ describe('verdict', () => {
   test('never says proven while anything is unproven or weakened', () => {
     expect(verdictOf({}).verdict).toBe('proven')
     expect(verdictOf({ unproven: [{ test: 'a', reason: 'r' }] }).verdict).toBe('unproven')
-    expect(verdictOf({ weakened: [{ kind: 'test-file-deleted', file: 'a' }] }).verdict).toBe('weakened')
+    expect(verdictOf({ weakened: [{ kind: 'test-file-deleted', file: 'a' }] }).verdict).toBe(
+      'weakened',
+    )
     expect(verdictOf({ failures: [failure('x')] }).verdict).toBe('failing')
   })
 
   test('exit codes keep the verdicts apart', () => {
-    expect(['proven', 'failing', 'unproven', 'weakened'].map(v => exitCode(v as 'proven'))).toEqual([0, 1, 2, 3])
+    expect(
+      ['proven', 'failing', 'unproven', 'weakened'].map((v) => exitCode(v as 'proven')),
+    ).toEqual([0, 1, 2, 3])
   })
 
   test('a cap never hides a cause behind copies of another', () => {
-    const copies = Array.from({ length: MAX_FAILURES + 5 }, (_, i) => failure(`expected ${i} to be 1`))
+    const copies = Array.from({ length: MAX_FAILURES + 5 }, (_, i) =>
+      failure(`expected ${i} to be 1`),
+    )
     const verdict = verdictOf({ failures: [...copies, failure('database refused')] })
     expect(verdict.failures).toHaveLength(MAX_FAILURES)
-    expect(verdict.failures.map(item => item.message)).toContain('database refused')
+    expect(verdict.failures.map((item) => item.message)).toContain('database refused')
     expect(verdict.omittedFailures).toBe(6)
   })
 
@@ -114,7 +135,9 @@ describe('verdict', () => {
 
   test('the text output names the suspect', () => {
     const verdict = verdictOf({
-      failures: [{ ...failure('boom'), suspects: [{ kind: 'function-changed', file: 'a.ts', name: 'f' }] }],
+      failures: [
+        { ...failure('boom'), suspects: [{ kind: 'function-changed', file: 'a.ts', name: 'f' }] },
+      ],
     })
     expect(formatVerdict(verdict)).toContain('suspect: a.ts: f changed')
   })
