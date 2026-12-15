@@ -17,6 +17,9 @@ FAIL src/cart/discount.ts:18
   suspect: src/cart/discount.ts: applyDiscount changed
 ```
 
+The evidence format and the rules that decide when a test is owed are specified in
+[docs/evidence-spec.md](docs/evidence-spec.md).
+
 ## Install from a local build
 
 From the fork checkout, using the pnpm version pinned in the root `package.json`:
