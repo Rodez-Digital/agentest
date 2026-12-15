@@ -70,6 +70,26 @@ export function importBundle(
     return { bundle: id, records: known.records, status: known.status }
   }
   const producer = String(bundle.producer ?? 'unknown').slice(0, 120)
+  // A producer that had a bundle revoked here is not trusted again: its new bundles arrive revoked.
+  const distrusted = ledger.allBundles().find(
+    (state) => state.producer === producer && state.status === 'revoked',
+  )
+  if (distrusted) {
+    const records = bundle.records.length
+    ledger.writeBundle({
+      id,
+      producer,
+      importedAt: new Date().toISOString(),
+      records,
+      status: 'revoked',
+      audit: {
+        at: new Date().toISOString(),
+        sampled: 0,
+        reason: `producer ${producer} had bundle ${distrusted.id.slice(0, 12)} revoked`,
+      },
+    })
+    return { bundle: id, records: 0, status: 'revoked' }
+  }
   for (const [hash, text] of Object.entries(bundle.blobs ?? {})) {
     // Content-addressed: a blob whose text does not hash to its name is ignored.
     if (sha1(text) === hash) {

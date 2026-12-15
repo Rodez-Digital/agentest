@@ -674,8 +674,14 @@ test('imported proofs are audited by a re-run sample, and one refuted proof revo
     })
     const audit = agtIn(honest, 'check')
     expect(audit.verdict).toMatchObject({ verdict: 'proven', tests: { ran: 3, reused: 1 } })
-    expect(agtIn(honest, 'check').verdict).toMatchObject({ tests: { ran: 0, reused: 4 } })
     expect(JSON.parse(evidence(honest, 'import', bundle).stdout).status).toBe('audited')
+    // Audited, the bundle is still sampled by each check that reuses it: here the one proof that still
+    // comes from it (the three sampled tests now have local evidence).
+    expect(agtIn(honest, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 1, reused: 3 } })
+    const state = JSON.parse(
+      readFileSync(join(honest, '.git', 'agt', 'bundles', `${JSON.parse(evidence(honest, 'import', bundle).stdout).bundle}.json`), 'utf8'),
+    )
+    expect(state).toMatchObject({ status: 'audited', audit: { sampled: 4, checks: 2 } })
 
     // A forged bundle claims the tests pass on bytes where they fail.
     fill(victim, 2)
@@ -700,6 +706,70 @@ test('imported proofs are audited by a re-run sample, and one refuted proof revo
     expect(agtIn(victim, 'check').verdict).toMatchObject({ verdict: 'failing', tests: { ran: 4 } })
   } finally {
     for (const project of [producer, honest, victim]) {
+      rmSync(project, { recursive: true, force: true })
+    }
+  }
+})
+
+test('a revoked bundle takes its producer down: sibling bundles are revoked and new ones arrive revoked', () => {
+  const fill = (project: string, names: string[]) => {
+    writeFileSync(join(project, 'value.mjs'), 'export function value() { return 1 }\n')
+    for (const name of names) {
+      writeFileSync(
+        join(project, `${name}.test.mjs`),
+        `import { expect, test } from 'vitest'\nimport { value } from './value.mjs'\ntest('${name}', () => expect(value()).toBe(1))`,
+      )
+    }
+  }
+  const evidence = (project: string, ...args: string[]) =>
+    JSON.parse(
+      spawnSync(process.execPath, [bin, 'evidence', ...args, '--json'], { cwd: project, encoding: 'utf8' })
+        .stdout,
+    )
+  const first = vitestProject()
+  const second = vitestProject()
+  const victim = vitestProject()
+  try {
+    fill(first, ['t1', 't2', 't3', 't4'])
+    fill(second, ['u1', 'u2', 'u3', 'u4'])
+    fill(victim, ['t1', 't2', 't3', 't4', 'u1', 'u2', 'u3', 'u4'])
+    for (const project of [first, second]) {
+      expect(agtIn(project, 'check').verdict).toMatchObject({ verdict: 'proven' })
+    }
+    const honest = join(first, 'honest.agtev')
+    evidence(first, 'export', '--output', honest, '--producer', 'ci-a')
+    // The same producer's second bundle hides a dependency: its proofs claim not to read value.mjs.
+    const forgedFile = join(second, 'forged.agtev')
+    evidence(second, 'export', '--output', forgedFile, '--producer', 'ci-a')
+    const forged = JSON.parse(gunzipSync(readFileSync(forgedFile)).toString('utf8'))
+    for (const record of forged.records) {
+      delete record.modules['value.mjs']
+    }
+    writeFileSync(forgedFile, gzipSync(JSON.stringify(forged)))
+
+    const honestId = evidence(victim, 'import', honest).bundle
+    evidence(victim, 'import', forgedFile)
+    const caught = agtIn(victim, 'check')
+    // Three sampled from each bundle; the forged sample is refuted, which revokes both bundles.
+    expect(caught.verdict.tests).toMatchObject({ ran: 6, reused: 2 })
+    expect(caught.verdict.unproven).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: expect.stringContaining('revoked by audit') }),
+        expect.objectContaining({ reason: expect.stringContaining('from the same producer (ci-a)') }),
+      ]),
+    )
+    expect(evidence(victim, 'import', honest)).toMatchObject({ bundle: honestId, status: 'revoked' })
+    // A new bundle from that producer is not trusted.
+    writeFileSync(join(first, 'extra.test.mjs'), "import { expect, test } from 'vitest'\ntest('x', () => expect(1).toBe(1))")
+    agtIn(first, 'check')
+    const later = join(first, 'later.agtev')
+    evidence(first, 'export', '--output', later, '--producer', 'ci-a')
+    expect(evidence(victim, 'import', later)).toMatchObject({ records: 0, status: 'revoked' })
+    // Nothing from ci-a is reused any more: the six sampled tests stand on their own runs, and the two
+    // whose proofs were revoked run now.
+    expect(agtIn(victim, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 2, reused: 6 } })
+  } finally {
+    for (const project of [first, second, victim]) {
       rmSync(project, { recursive: true, force: true })
     }
   }

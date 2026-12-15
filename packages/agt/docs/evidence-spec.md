@@ -185,12 +185,21 @@ from **audit**, not from the producer.
   refutation revokes the bundle: its records leave the ledger and every test the check reused from it
   is reported unproven. A sample with no refutation marks the bundle `audited`. If the run is
   interrupted, nothing reused from an unaudited bundle stands.
-- **Guarantee.** A producer that falsified a fraction f of the proofs a check reuses is caught with
-  probability 1 − (1 − f)^k, for k sampled proofs. A consumer that needs a lower risk raises k.
+- **Rolling audit.** An audited bundle is still sampled by every check that reuses its proofs: 1% of
+  them, at least one. The bundle's `audit.sampled` and `audit.checks` accumulate, and a refutation
+  at any time revokes it. An interrupted run leaves an audited bundle as it was.
+- **Producer reputation.** A revocation revokes every other bundle with the same producer, and a
+  bundle imported later from that producer arrives revoked, with none of its proofs stored. The
+  producer is a label, not a credential, so this holds against a faulty producer, not a lying one,
+  until bundles carry a signed producer envelope.
+- **Guarantee.** A producer that falsified a fraction f of the proofs a check reuses is caught by the
+  first audit with probability 1 - (1 - f)^k, for k sampled proofs, and by the n-th check that reuses
+  the bundle with probability 1 - (1 - f)^(k + k'(n - 1)), for k' rolling samples per check. Measured
+  on an 898-file suite (ADR 0018): at f = 10% the first audit revoked the bundle; at f = 1% it
+  accepted 4 of 5 forged bundles, which is why the audit rolls.
 
-Planned: SHA-256 and a record digest, a signed producer envelope (runner identity, workflow
-attestation such as GitHub OIDC claims), auditing on every import rather than once per bundle, and a
-reputation per producer so a revocation also distrusts the producer's other bundles.
+Planned: SHA-256 and a record digest, and a signed producer envelope (runner identity, workflow
+attestation such as GitHub OIDC claims) so that reputation binds to a verified producer.
 
 Until a bundle is audited, a shared report read through Team stays informational: reading one never
 makes a local tree proven.

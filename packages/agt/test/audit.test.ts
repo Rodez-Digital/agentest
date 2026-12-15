@@ -1,6 +1,6 @@
 import type { Evidence } from '../src/types.ts'
 import { expect, test } from 'vitest'
-import { auditSampleSize, refutes } from '../src/check.ts'
+import { auditSampleSize, refutes, rollingSampleSize } from '../src/check.ts'
 
 function record(extra: Partial<Evidence> = {}): Evidence {
   return {
@@ -30,6 +30,13 @@ test('the audit sample is at least three proofs, or 5% of the reused ones, never
   expect(auditSampleSize(1)).toBe(1)
   expect(auditSampleSize(10)).toBe(3)
   expect(auditSampleSize(1000)).toBe(50)
+})
+
+test('after its audit, a bundle is still sampled lightly by every check: 1%, at least one', () => {
+  expect(rollingSampleSize(0)).toBe(0)
+  expect(rollingSampleSize(1)).toBe(1)
+  expect(rollingSampleSize(45)).toBe(1)
+  expect(rollingSampleSize(852)).toBe(9)
 })
 
 test('a re-run refutes a proof that failed, or that omitted a dependency it has', () => {

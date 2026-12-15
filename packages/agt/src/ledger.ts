@@ -38,9 +38,13 @@ export interface BundleState {
   producer: string
   importedAt: string
   records: number
-  /** Unaudited proofs are reused only alongside a re-run sample; revoked ones never again. */
+  /**
+   * Unaudited proofs are reused only alongside a re-run sample. Audited ones keep being sampled, more
+   * lightly, by every check that reuses them. Revoked ones are never used again.
+   */
   status: 'unaudited' | 'audited' | 'revoked'
-  audit?: { at: string; sampled: number; reason?: string }
+  /** `sampled` and `checks` accumulate over every check that sampled the bundle. */
+  audit?: { at: string; sampled: number; checks?: number; reason?: string }
 }
 
 export interface Repository {
@@ -248,6 +252,27 @@ export class Ledger {
   writeBundle(state: BundleState): void {
     mkdirSync(this.bundleDir, { recursive: true })
     writeAtomic(join(this.bundleDir, `${state.id}.json`), JSON.stringify(state))
+  }
+
+  /** Every bundle this ledger has imported, for the producer's reputation. */
+  allBundles(): BundleState[] {
+    let files: string[]
+    try {
+      files = readdirSync(this.bundleDir).filter((file) => file.endsWith('.json'))
+    } catch {
+      return []
+    }
+    return files.flatMap((file) => this.readBundle(file.slice(0, -'.json'.length)) ?? [])
+  }
+
+  /** Revokes a bundle: its proofs leave the ledger for good. */
+  revokeBundle(state: BundleState, audit: NonNullable<BundleState['audit']>): void {
+    this.writeBundle({ ...state, status: 'revoked', audit })
+    for (const record of this.allAlternates()) {
+      if (record.origin?.bundle === state.id) {
+        this.dropAlternates(record.id, (alternate) => alternate.origin?.bundle === state.id)
+      }
+    }
   }
 
   /** Removes the alternates `superseded` returns true for. */

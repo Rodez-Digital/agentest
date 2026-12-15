@@ -335,6 +335,15 @@ export function auditSampleSize(reused: number, minimum = 3, fraction = 0.05): n
   return Math.min(reused, Math.max(minimum, Math.ceil(reused * fraction)))
 }
 
+/**
+ * How many of an audited bundle's reused proofs one check still re-runs. A single audit accepts a
+ * lightly forged bundle most of the time (ADR 0018: 4 of 5 at 1% forged); sampling on every check
+ * makes the chance of catching it grow with each check instead of stopping at the first.
+ */
+export function rollingSampleSize(reused: number): number {
+  return auditSampleSize(reused, 1, 0.01)
+}
+
 function planOwed(
   evidence: Map<string, Evidence>,
   alternates: (id: string) => Evidence[],
@@ -374,17 +383,19 @@ function planOwed(
     }
   }
 
-  // An imported proof is a claim. Until its bundle has been audited, a random sample of the proofs this
-  // check would reuse from it runs again; the run decides whether the rest may stand.
+  // An imported proof is a claim. A random sample of the proofs this check would reuse from a bundle
+  // runs again: a full audit until the bundle has passed one, a light rolling one after that. The run
+  // decides whether the rest may stand.
   const audited = new Map<string, Evidence>()
   const byBundle = new Map<string, string[]>()
   for (const [id, proof] of proofs) {
-    if (proof.origin && bundles.unaudited(proof.origin.bundle) && !owed.has(id)) {
+    if (proof.origin && !bundles.revoked(proof.origin.bundle) && !owed.has(id)) {
       byBundle.set(proof.origin.bundle, [...(byBundle.get(proof.origin.bundle) ?? []), id])
     }
   }
   for (const [bundle, ids] of byBundle) {
-    for (const id of shuffle(ids).slice(0, auditSampleSize(ids.length))) {
+    const size = bundles.unaudited(bundle) ? auditSampleSize(ids.length) : rollingSampleSize(ids.length)
+    for (const id of shuffle(ids).slice(0, size)) {
       const entry = byId.get(id)!
       audited.set(id, proofs.get(id)!)
       owed.set(id, { ...entry, reasons: [{ kind: 'audit-sample', bundle }] })
@@ -466,40 +477,56 @@ function auditBundles(input: {
     }
   }
   const at = new Date().toISOString()
+  const reusedFrom = (bundle: string) =>
+    [...proofs].filter(([id, proof]) => proof.origin?.bundle === bundle && !audited.has(id))
+  const revokedNow = new Set<string>()
   for (const [bundle, reason] of refuted) {
+    if (revokedNow.has(bundle)) {
+      // Already revoked in this check as a sibling of another of its producer's bundles.
+      continue
+    }
     const state = bundleState(bundle)!
-    const reusedFrom = [...proofs].filter(
-      ([id, proof]) => proof.origin?.bundle === bundle && !audited.has(id),
-    )
     if (!input.decided) {
-      for (const [, proof] of reusedFrom) {
-        unproven.push({
-          test: proof.test,
-          reason: 'imported proof not audited: the run was interrupted',
-        })
+      // Only a bundle that never passed an audit loses its proofs to an interrupted run: an audited
+      // one keeps the standing its earlier samples earned.
+      if (state.status === 'unaudited') {
+        for (const [, proof] of reusedFrom(bundle)) {
+          unproven.push({
+            test: proof.test,
+            reason: 'imported proof not audited: the run was interrupted',
+          })
+        }
       }
       continue
+    }
+    const sampledBefore = state.status === 'audited' ? (state.audit?.sampled ?? 0) : 0
+    const checksBefore = state.status === 'audited' ? (state.audit?.checks ?? 1) : 0
+    const audit = {
+      at,
+      sampled: sampledBefore + sampled.get(bundle)!,
+      checks: checksBefore + 1,
     }
     if (reason === undefined) {
-      ledger.writeBundle({
-        ...state,
-        status: 'audited',
-        audit: { at, sampled: sampled.get(bundle)! },
-      })
+      ledger.writeBundle({ ...state, status: 'audited', audit })
       continue
     }
-    ledger.writeBundle({
-      ...state,
-      status: 'revoked',
-      audit: { at, sampled: sampled.get(bundle)!, reason },
-    })
-    for (const record of ledger.allAlternates()) {
-      if (record.origin?.bundle === bundle) {
-        ledger.dropAlternates(record.id, (alternate) => alternate.origin?.bundle === bundle)
-      }
-    }
-    for (const [, proof] of reusedFrom) {
+    ledger.revokeBundle(state, { ...audit, reason })
+    revokedNow.add(bundle)
+    for (const [, proof] of reusedFrom(bundle)) {
       unproven.push({ test: proof.test, reason: `imported proof revoked by audit: ${reason}` })
+    }
+    // The producer is distrusted with it: every other bundle it made leaves the ledger too. A producer
+    // name is a label, not a credential; this holds until bundles carry a signed producer envelope.
+    for (const sibling of ledger.allBundles()) {
+      if (sibling.producer !== state.producer || sibling.id === bundle || sibling.status === 'revoked') {
+        continue
+      }
+      const why = `bundle ${bundle.slice(0, 12)} from the same producer (${state.producer}) was revoked: ${reason}`
+      ledger.revokeBundle(sibling, { at, sampled: sibling.audit?.sampled ?? 0, checks: sibling.audit?.checks, reason: why })
+      revokedNow.add(sibling.id)
+      for (const [, proof] of reusedFrom(sibling.id)) {
+        unproven.push({ test: proof.test, reason: `imported proof revoked: ${why}` })
+      }
     }
   }
 }
