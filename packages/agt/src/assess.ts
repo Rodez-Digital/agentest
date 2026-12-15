@@ -78,6 +78,7 @@ export class Assessor {
   private impact = new Map<string, ImpactGraph>()
   /** Modules changed in a way that could break their load, with the tests that load them. */
   private loadRisks = new Map<string, Evidence[]>()
+  private loadedAsIs = new Set<string>()
 
   constructor(
     private tree: TreeView,
@@ -171,11 +172,38 @@ export class Assessor {
     return reasons
   }
 
+  /**
+   * Withdraws the load risks a record registered. Used when another record proves the same test for
+   * this tree: that one loaded every module it depends on at exactly these bytes.
+   */
+  /**
+   * Records that a proof holding for this tree loaded these modules at their current bytes. Such a
+   * module's load is proven, so it needs no probe.
+   */
+  noteProof(evidence: Evidence): void {
+    for (const [file, dependency] of Object.entries(evidence.modules)) {
+      if (this.tree.hash(file) === dependency.hash) {
+        this.loadedAsIs.add(file)
+      }
+    }
+  }
+
+  forget(evidence: Evidence): void {
+    for (const [file, loaders] of this.loadRisks) {
+      const remaining = loaders.filter((loader) => loader !== evidence)
+      if (remaining.length) {
+        this.loadRisks.set(file, remaining)
+      } else {
+        this.loadRisks.delete(file)
+      }
+    }
+  }
+
   /** One test per module whose load may be broken and that no owed test loads. Picks the fastest. */
   loadProbes(owed: ReadonlySet<string>): Map<string, Reason> {
     const probes = new Map<string, Reason>()
     for (const [file, loaders] of this.loadRisks) {
-      if (loaders.some((evidence) => owed.has(evidence.id))) {
+      if (this.loadedAsIs.has(file) || loaders.some((evidence) => owed.has(evidence.id))) {
         continue
       }
       const fastest = loaders.toSorted((a, b) => a.durationMs - b.durationMs)[0]

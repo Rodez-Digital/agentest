@@ -305,10 +305,15 @@ export function alternateProof(
     return
   }
   for (const record of alternates) {
-    if (record.outcome === 'passed' && !record.pending && assessor.assess(record).length === 0) {
+    if (record.outcome !== 'passed' || record.pending) {
+      continue
+    }
+    if (assessor.assess(record).length === 0) {
       // Strength is judged against the test's history, which only the latest record carries.
       return { ...record, baseline: head.baseline, snapshots: head.snapshots }
     }
+    // A candidate that does not hold says nothing about this tree, including about loads.
+    assessor.forget(record)
   }
 }
 
@@ -336,8 +341,12 @@ function planOwed(
       const proof = alternateProof(record, reasons, alternates(id), assessor)
       if (proof) {
         proofs.set(id, proof)
+        assessor.forget(record)
+        assessor.noteProof(proof)
         reasons = []
       }
+    } else if (record && reasons.length === 0) {
+      assessor.noteProof(record)
     }
     if (reasons.length > 0 || all) {
       owed.set(id, { specification, test, reasons })

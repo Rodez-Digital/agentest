@@ -335,6 +335,27 @@ describe('code that runs at load', () => {
     expect(assessor.loadProbes(new Set(['owed'])).size).toBe(0)
   })
 
+  test('needs no probe when a proof that holds loaded the module at these bytes', () => {
+    const before = 'export const LIMIT = compute(1)\nexport function b() {}'
+    const after = 'export const LIMIT = compute(2)\nexport function b() {}'
+    const tree = fakeTree({ 'm.ts': after }, blobs(before))
+    const assessor = new Assessor(tree, 'env', 'st', ['m.ts'])
+    assessor.assess(evidence({ 'm.ts': dependency(before, ['b']) }, { id: 'stale' }))
+    assessor.noteProof(evidence({ 'm.ts': dependency(after, ['b']) }, { id: 'current' }))
+    expect(assessor.loadProbes(new Set()).size).toBe(0)
+  })
+
+  test('a record withdrawn in favour of another proof registers no probe', () => {
+    const before = 'export const LIMIT = compute(1)\nexport function b() {}'
+    const after = 'export const LIMIT = compute(2)\nexport function b() {}'
+    const tree = fakeTree({ 'm.ts': after }, blobs(before))
+    const assessor = new Assessor(tree, 'env', 'st', ['m.ts'])
+    const stale = evidence({ 'm.ts': dependency(before, ['b']) }, { id: 'stale' })
+    assessor.assess(stale)
+    assessor.forget(stale)
+    expect(assessor.loadProbes(new Set()).size).toBe(0)
+  })
+
   test('a literal value cannot break the load, so it owes no probe', () => {
     const before = 'export const N = 1\nexport function b() {}'
     const after = 'export const N = 2\nexport function b() {}'
