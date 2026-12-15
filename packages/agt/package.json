@@ -9,6 +9,18 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./unit": {
+      "types": "./dist/unit.d.ts",
+      "default": "./dist/unit.js"
+    },
+    "./unit/config": {
+      "types": "./dist/unit-config.d.ts",
+      "default": "./dist/unit-config.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
     }
   },
   "main": "./dist/index.js",
@@ -17,6 +29,7 @@
     "agt": "./bin/agt.mjs"
   },
   "files": [
+    "assets",
     "bin",
     "dist"
   ],
@@ -24,10 +37,14 @@
     "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "bench": "node benchmarks/run.mjs",
+    "build": "tsc -p tsconfig.json",
+    "pack:standalone": "node scripts/pack-standalone.mjs"
   },
   "dependencies": {
+    "@playwright/test": "catalog:",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "workspace:*"
   }
 }

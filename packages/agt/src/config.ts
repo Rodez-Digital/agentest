@@ -1,4 +1,5 @@
 import type { MemoryBudget } from './coordination.ts'
+import type { SuiteName } from './types.ts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openRepository } from './ledger.ts'
@@ -11,6 +12,8 @@ export interface AgtConfig extends MemoryBudget {
   directory?: string
   /** Vitest projects to check. */
   project?: string[]
+  /** Engines to run in order. Vitest only when absent. */
+  suites?: SuiteName[]
 }
 
 export interface ResolvedConfig extends AgtConfig {

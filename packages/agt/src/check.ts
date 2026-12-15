@@ -1,34 +1,47 @@
 import type { TestModule, TestModuleObservation, TestSpecification, Vitest } from 'vitest/node'
 import type { TreeView } from './assess.ts'
 import type { MemoryBudget } from './coordination.ts'
-import type { Evidence, Failure, Reason, Verdict, Weakening } from './types.ts'
+import type { Evidence, Failure, Reason, SuiteName, SuiteSummary, SuiteTimings, Verdict, Weakening } from './types.ts'
 import { appendFileSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { Writable } from 'node:stream'
-import { createVitest } from 'vitest/node'
 import { Assessor } from './assess.ts'
 import { withWorktreeLock, workerBudget } from './coordination.ts'
+import { impactResolver } from './impact-resolution.ts'
 import { captureState, environmentId, Ledger, openRepository, sha1, WorkingTree } from './ledger.ts'
+import { checkPlaywright } from './playwright.ts'
 import { buildVerdict, compareStrength, failureGroup, nextBaseline, nextSnapshots } from './verdict.ts'
 
 export interface CheckOptions extends MemoryBudget {
   cwd: string
   project?: string[]
+  suites?: SuiteName[]
   /** Runs every test, whatever the evidence says. */
   all?: boolean
   /** Reports what is owed and why, and runs nothing. */
   dry?: boolean
+  /** Includes recorded file and function relationships for the local impact viewer. */
+  includeObservations?: boolean
 }
 
 export interface OwedTest {
   test: string
   project: string
+  suite?: SuiteName
   reasons: Reason[]
 }
 
 export interface CheckResult {
   verdict: Verdict
   owed: OwedTest[]
+  timings?: SuiteTimings
+  observed?: ObservedTest[]
+}
+
+export interface ObservedTest {
+  test: string
+  project: string
+  modules: { file: string; functions: string[] }[]
 }
 
 const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/
@@ -38,9 +51,16 @@ const MAX_DIFF = 1200
 
 const discard = () => new Writable({ write: (_chunk, _encoding, done) => done() })
 
+function runnerErrorMessage(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
+    return error.message
+  }
+  return typeof error === 'string' ? error : 'unknown runner error'
+}
+
 function toRelative(root: string, path: string): string | null {
   const rel = relative(root, path).replaceAll('\\', '/')
-  return rel.startsWith('..') || /^[a-z]:/i.test(rel) ? null : rel
+  return rel === '..' || rel.startsWith('../') || isAbsolute(rel) ? null : rel
 }
 
 const key = (project: string, test: string) => Ledger.evidenceId(project, test)
@@ -99,7 +119,8 @@ function buildEvidence(input: {
     if (rel === null || hash === null) {
       continue
     }
-    modules[rel] = { hash, executed }
+    const observedFunctions = observation.observedFunctions?.[path]
+    modules[rel] = { hash, executed, ...(observedFunctions && { observedFunctions }) }
     const text = SOURCE.test(rel) ? tree.text(rel) : null
     if (text !== null) {
       ledger.storeBlob(hash, text)
@@ -229,6 +250,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
 
   let vitest: Vitest | undefined
   try {
+    const { createVitest } = await import('vitest/node')
     vitest = await createVitest(
       {
         root: options.cwd,
@@ -241,6 +263,9 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       {},
       { stdout: discard(), stderr: discard() },
     )
+    if (typeof vitest.onTestModuleObservation !== 'function') {
+      throw new TypeError('agt requires its Vitest fork: install the standalone agt tarball')
+    }
     vitest.onTestModuleObservation((project, filepath, observation) => {
       const test = toRelative(root, filepath)
       if (test !== null) {
@@ -257,6 +282,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
     await vitest.standalone()
 
     const state = captureState(root)
+    const setupFinished = performance.now()
     const configInputs = vitest.projects
       .flatMap(project => [...project.config.globalSetup, ...(project.vite.config.configFileDependencies ?? [])])
       .map(path => toRelative(root, path))
@@ -269,7 +295,11 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
     const evidence = new Map(stored.map(record => [record.id, record]))
     const allModules = [...new Set(stored.flatMap(record => Object.keys(record.modules)))]
     const tree = new WorkingTree(root, ledger)
-    const assessor = new Assessor(tree, environment, state, allModules)
+    const resolvers = new Map(vitest.projects.map(project => [
+      project.name,
+      impactResolver(root, project.vite.config.resolve),
+    ]))
+    const assessor = new Assessor(tree, environment, state, allModules, project => resolvers.get(project))
     const owed = planOwed(evidence, specifications, root, assessor, options.all === true)
     const owedList = [...owed.values()].map(({ specification, test, reasons }) => ({
       test,
@@ -277,29 +307,58 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       reasons,
     }))
 
-    const present = new Set(specifications.flatMap((specification) => {
+    const present = new Set<string>()
+    const unproven: Verdict['unproven'] = []
+    for (const specification of specifications) {
       const test = toRelative(root, specification.moduleId)
-      return test === null ? [] : [key(specification.project.name, test)]
-    }))
+      if (test === null) {
+        unproven.push({ test: specification.moduleId, reason: 'Vitest spec is outside the repository' })
+      }
+      else {
+        present.add(key(specification.project.name, test))
+      }
+    }
     const weakened: Weakening[] = stored
       .filter(record => !present.has(record.id) && record.outcome === 'passed')
       .map(record => ({ kind: 'test-file-deleted', file: record.test }))
 
     const failures: Failure[] = []
-    const unproven: Verdict['unproven'] = []
     let ran = 0
+    let runnerStarted = performance.now()
+    let runnerFinished = runnerStarted
+    const workerTotalsMs = { prepare: 0, environment: 0, setup: 0, collect: 0, tests: 0 }
 
     if (!options.dry) {
+      // Invalidate prior proofs before handing their specs to the worker. A crash or interrupted run
+      // leaves them owed, with their original baseline intact until a trustworthy result replaces it.
+      for (const id of owed.keys()) {
+        const previous = evidence.get(id)
+        if (previous && !previous.pending) {
+          const pending: Evidence = { ...previous, pending: true }
+          ledger.write(pending)
+          evidence.set(id, pending)
+        }
+      }
       const startRun = Date.now()
+      runnerStarted = performance.now()
       const run = owed.size > 0
         ? await vitest.runTestSpecifications([...owed.values()].map(entry => entry.specification))
         : { testModules: [], unhandledErrors: [] }
+      runnerFinished = performance.now()
       ran = run.testModules.length
 
       const after = new WorkingTree(root, ledger)
       const afterState = captureState(root)
+      const stateChanged = afterState !== state
+      const interrupted = run.unhandledErrors.length > 0
       const finished = new Set<string>()
       for (const module of run.testModules) {
+        const diagnostic = module.diagnostic()
+        workerTotalsMs.prepare += diagnostic.prepareDuration
+        workerTotalsMs.environment += diagnostic.environmentSetupDuration
+        workerTotalsMs.setup += diagnostic.setupDuration
+        workerTotalsMs.collect += diagnostic.collectDuration
+        workerTotalsMs.tests += diagnostic.duration
         const test = toRelative(root, module.moduleId)
         if (test === null) {
           continue
@@ -307,8 +366,11 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         const id = key(module.project.name, test)
         finished.add(id)
         const suspects = (owed.get(id)?.reasons ?? []).filter(reason =>
-          reason.kind !== 'no-evidence' && reason.kind !== 'failed-last-run')
+          reason.kind !== 'no-evidence' && reason.kind !== 'failed-last-run' && reason.kind !== 'unproven-last-run')
         failures.push(...failuresOf(module, test, root, suspects))
+        if (interrupted) {
+          continue
+        }
 
         const observation = observations.get(id)
         if (!observation) {
@@ -338,8 +400,10 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
           unproven.push({ test, reason: `${changedDuringRun} changed while it ran` })
           continue
         }
-        ledger.write(record)
-        evidence.set(id, record)
+        if (!stateChanged) {
+          ledger.write(record)
+          evidence.set(id, record)
+        }
       }
       for (const [id, { test }] of owed) {
         if (!finished.has(id)) {
@@ -347,8 +411,10 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         }
       }
       for (const error of run.unhandledErrors) {
-        const message = error instanceof Error ? error.message : String(error)
-        unproven.push({ test: '(run)', reason: `unhandled error: ${message.split('\n')[0]}` })
+        unproven.push({ test: '(run)', reason: `unhandled error: ${runnerErrorMessage(error).split('\n')[0]}` })
+      }
+      if (stateChanged) {
+        unproven.push({ test: '(run)', reason: 'working tree changed while Vitest ran' })
       }
     }
 
@@ -358,20 +424,38 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       }
     }
 
+    const finishedAt = performance.now()
     return {
       owed: owedList,
+      ...(options.includeObservations && {
+        observed: [...evidence.values()].filter(record => present.has(record.id)).map(record => ({
+          test: record.test,
+          project: record.project,
+          modules: Object.entries(record.modules)
+            .filter(([file]) => file !== record.test)
+            .map(([file, dependency]) => ({ file, functions: dependency.executed })),
+        })),
+      }),
+      timings: {
+        setupMs: setupFinished - started,
+        planMs: runnerStarted - setupFinished,
+        runnerMs: owed.size && !options.dry ? runnerFinished - runnerStarted : 0,
+        evidenceMs: finishedAt - runnerFinished,
+        workerTotalsMs,
+      },
       verdict: buildVerdict({
         state,
         total: specifications.length,
         ran,
+        reused: present.size - owed.size,
         failures,
         weakened,
         unproven: options.dry
-          ? owedList.map(({ test, reasons }) => ({ test, reason: reasons[0]?.kind ?? 'owed' }))
+          ? [...unproven, ...owedList.map(({ test, reasons }) => ({ test, reason: reasons[0]?.kind ?? 'owed' }))]
           : unproven,
         workers,
         waitedMs,
-        durationMs: performance.now() - started,
+        durationMs: finishedAt - started,
       }),
     }
   }
@@ -381,14 +465,80 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
   }
 }
 
+const runners = {
+  vitest: checkOnce,
+  playwright: checkPlaywright,
+} satisfies Record<SuiteName, (options: CheckOptions, waitedMs: number) => Promise<CheckResult>>
+
+async function checkSuites(options: CheckOptions, suites: SuiteName[], waitedMs: number): Promise<CheckResult> {
+  const started = performance.now()
+  const { root } = openRepository(options.cwd)
+  const initialState = suites.length > 1 ? captureState(root) : undefined
+  const results: CheckResult[] = []
+  const summaries: SuiteSummary[] = []
+  const unavailable: Verdict['unproven'] = []
+  for (const suite of suites) {
+    try {
+      const result = await runners[suite](options, 0)
+      const { verdict, state, tests, durationMs } = result.verdict
+      summaries.push({ suite, verdict, state, tests, durationMs, timings: result.timings })
+      results.push(result)
+    }
+    catch (error) {
+      const reason = runnerErrorMessage(error)
+      summaries.push({ suite, verdict: 'unavailable', reason })
+      unavailable.push({ test: `(${suite})`, reason })
+    }
+  }
+  const [firstResult] = results
+  if (!firstResult) {
+    throw new Error(unavailable.map(item => `${item.test}: ${item.reason}`).join('; '))
+  }
+
+  const verdicts = results.map(result => result.verdict)
+  const state = initialState ?? firstResult.verdict.state
+  const unproven = [...unavailable, ...verdicts.flatMap(verdict => verdict.unproven)]
+  if (verdicts.some(verdict => verdict.state !== state) || captureState(root) !== state) {
+    unproven.push({ test: '(check)', reason: 'working tree changed while the suites ran' })
+  }
+  const verdict = buildVerdict({
+    state,
+    total: verdicts.reduce((sum, verdict) => sum + verdict.tests.total, 0),
+    ran: verdicts.reduce((sum, verdict) => sum + verdict.tests.ran, 0),
+    reused: verdicts.reduce((sum, verdict) => sum + verdict.tests.reused, 0),
+    failures: verdicts.flatMap(verdict => verdict.failures),
+    weakened: verdicts.flatMap(verdict => verdict.weakened),
+    unproven,
+    workers: Math.max(...verdicts.map(verdict => verdict.workers)),
+    waitedMs,
+    durationMs: performance.now() - started,
+  })
+  verdict.omittedFailures += verdicts.reduce((sum, item) => sum + item.omittedFailures, 0)
+  verdict.suites = summaries
+  const artifacts = verdicts.flatMap(item => item.artifacts ?? [])
+  if (artifacts.length) {
+    verdict.artifacts = artifacts
+  }
+  return {
+    verdict,
+    owed: results.flatMap(result => result.owed),
+    ...(options.includeObservations && { observed: results.flatMap(result => result.observed ?? []) }),
+  }
+}
+
 /** Answers one question: what does this tree still owe? Runs that, and keeps the proof of the rest. */
 export async function check(options: CheckOptions): Promise<CheckResult> {
+  const suites = options.suites === undefined ? ['vitest' as const] : options.suites
+  if (!Array.isArray(suites) || !suites.length || new Set(suites).size !== suites.length
+    || suites.some(suite => !Object.hasOwn(runners, suite))) {
+    throw new Error('suites must be a non-empty list of distinct engines: vitest, playwright')
+  }
   if (options.dry) {
-    return checkOnce(options, 0)
+    return checkSuites(options, suites, 0)
   }
   const { root, store } = openRepository(options.cwd)
   const lock = join(store, 'locks', `${sha1(root).slice(0, 20)}.lock`)
-  return withWorktreeLock(lock, waitedMs => checkOnce(options, waitedMs))
+  return withWorktreeLock(lock, waitedMs => checkSuites(options, suites, waitedMs))
 }
 
 /**

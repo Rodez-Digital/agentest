@@ -35,9 +35,17 @@ export function openRepository(cwd: string): Repository {
   return { root, store: join(common, 'agt') }
 }
 
+export function cleanCommit(root: string): string {
+  const commit = git(root, 'rev-parse', '--verify', 'HEAD').trim()
+  if (git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none')) {
+    throw new Error('Shared checks require a clean Git checkout')
+  }
+  return commit
+}
+
 /** HEAD plus every uncommitted difference, by content. Same bytes, same state, in any worktree. */
 export function captureState(root: string): string {
-  const head = git(root, 'rev-parse', 'HEAD').trim()
+  const head = git(root, 'rev-parse', '--revs-only', 'HEAD').trim()
   const status = git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all')
   const hash = createHash('sha1').update(head)
   for (const entry of status.split('\0').filter(Boolean).sort()) {
@@ -54,7 +62,7 @@ export function captureState(root: string): string {
 }
 
 const GLOBAL_INPUT
-  = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|\.npmrc|\.nvmrc|\.node-version|tsconfig[^/]*\.json|\.env[^/]*|(?:vitest|vite)\.(?:config|workspace)\.[^/]+)$/
+  = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|\.npmrc|\.nvmrc|\.node-version|(?:ts|js)config[^/]*\.json|\.env[^/]*|(?:vitest|vite)\.(?:config|workspace)\.[^/]+)$/
 
 /**
  * Inputs no observation can see, because Vite reads them outside any worker or the test inherits them.
@@ -62,9 +70,12 @@ const GLOBAL_INPUT
  * from another.
  */
 export function environmentId(root: string, extraFiles: readonly string[] = [], directory = ''): string {
-  const hash = createHash('sha1').update(`${process.version} ${process.platform} ${process.arch} ${directory}`)
-  const tracked = git(root, 'ls-files', '-z').split('\0').filter(path => GLOBAL_INPUT.test(path))
-  for (const path of [...new Set([...tracked, ...extraFiles])].sort()) {
+  // Older evidence could omit temp paths or come from a run with unhandled errors.
+  const hash = createHash('sha1').update(`observer-v2 proof-v2 ${process.version} ${process.platform} ${process.arch} ${directory}`)
+  const projectFiles = git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
+    .split('\0')
+    .filter(path => GLOBAL_INPUT.test(path))
+  for (const path of [...new Set([...projectFiles, ...extraFiles])].sort()) {
     hash.update(path)
     try {
       hash.update(readFileSync(join(root, path)))

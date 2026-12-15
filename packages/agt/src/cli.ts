@@ -1,23 +1,37 @@
 import { parseArgs } from 'node:util'
+import { resolve } from 'node:path'
 import { accept, check } from './check.ts'
 import { loadConfig } from './config.ts'
+import { writeGithubSummary } from './github.ts'
 import { runHook } from './hooks.ts'
+import { sharedImpactMap, writeImpactReport } from './impact-report.ts'
 import { init } from './init.ts'
 import { Ledger, openRepository } from './ledger.ts'
 import { runMcpServer } from './mcp.ts'
-import { exitCode, formatVerdict } from './verdict.ts'
+import { installBrowsers } from './playwright.ts'
+import { prepareShare, sharedChecks } from './team.ts'
+import { describeSuspect, exitCode, formatVerdict } from './verdict.ts'
 
 const USAGE = `agt: what does this tree still owe?
 
-  agt check [--json] [--all] [--dry] [--project <name>]
+  agt check [--json] [--all] [--dry] [--project <name>] [--share]
       Runs the tests whose evidence no longer holds for these bytes, and reuses the proof of the rest.
       --dry reports what is owed and why, and runs nothing. --all ignores evidence.
+      --share runs the configured suites fresh and publishes their result for a clean commit.
+      --share-impact attaches the impact plan and recorded graph to a managed Team report (requires --share).
+      --github-summary appends the suite results to the GitHub Actions job summary.
+  agt shared [--commit <sha>]
+      Reads recorded Team checks for this commit. Does not verify the local tree.
+  agt impact --output <file.html> [--project <name>]
+      Writes an interactive local map of the planned reruns and nearby recorded dependencies.
   agt accept --reason "<why>"
       Records that the reported weakenings were intended.
   agt init [--directory <dir>] [--claude-code] [--codex] [--mcp]
       Connects agents to agt. --directory is where the Vitest config lives, if not the repository root.
   agt gc
       Removes stored content no evidence refers to.
+  agt install-browsers [chromium ...]
+      Installs browsers for the bundled Playwright version (default: Chromium).
   agt hook      Handles a Claude Code or Codex hook on stdin.
   agt mcp       Serves the MCP tools on stdio.
 
@@ -36,15 +50,20 @@ export async function main(argv: string[]): Promise<number> {
   const { values: flags } = parseArgs({
     args: rest,
     options: {
-      'json': { type: 'boolean', default: false },
-      'all': { type: 'boolean', default: false },
-      'dry': { type: 'boolean', default: false },
-      'project': { type: 'string', multiple: true },
-      'reason': { type: 'string' },
-      'directory': { type: 'string' },
+      json: { type: 'boolean', default: false },
+      all: { type: 'boolean', default: false },
+      dry: { type: 'boolean', default: false },
+      share: { type: 'boolean', default: false },
+      'share-impact': { type: 'boolean', default: false },
+      'github-summary': { type: 'boolean', default: false },
+      commit: { type: 'string' },
+      output: { type: 'string' },
+      project: { type: 'string', multiple: true },
+      reason: { type: 'string' },
+      directory: { type: 'string' },
       'claude-code': { type: 'boolean', default: false },
-      'codex': { type: 'boolean', default: false },
-      'mcp': { type: 'boolean', default: false },
+      codex: { type: 'boolean', default: false },
+      mcp: { type: 'boolean', default: false },
     },
     strict: false,
   })
@@ -53,19 +72,93 @@ export async function main(argv: string[]): Promise<number> {
   try {
     switch (command) {
       case 'check': {
+        if (flags['share-impact'] && !flags.share) {
+          console.error('agt check --share-impact requires --share')
+          return 64
+        }
+        if (flags.share && (flags.dry || flags.project)) {
+          console.error(
+            'agt check --share cannot be combined with --dry or --project; it runs the configured suites',
+          )
+          return 64
+        }
+        const summary = flags['github-summary'] && process.env.GITHUB_STEP_SUMMARY
+        if (flags['github-summary'] && (!summary || flags.dry)) {
+          console.error(
+            'agt check --github-summary requires GITHUB_STEP_SUMMARY and cannot be combined with --dry',
+          )
+          return 64
+        }
         const config = loadConfig(cwd)
-        const { verdict, owed } = await check({
+        const publish = flags.share ? prepareShare(config) : undefined
+        const plan = flags['share-impact'] ? await check({ ...config, dry: true }) : undefined
+        const { verdict, owed, observed } = await check({
           ...config,
-          all: flags.all === true,
+          all: flags.all === true || flags.share === true,
           dry: flags.dry === true,
+          includeObservations: Boolean(plan),
           project: (flags.project as string[] | undefined) ?? config.project,
         })
+        if (flags.json) {
+          console.log(JSON.stringify(flags.dry ? { ...verdict, owed } : verdict))
+        } else {
+          console.log(formatVerdict(verdict))
+          if (flags.dry) {
+            for (const { reasons } of owed) {
+              for (const reason of reasons) {
+                if (reason.kind === 'dependency-path') {
+                  console.log(`  impact: ${describeSuspect(reason)}`)
+                }
+              }
+            }
+          }
+        }
+        const code = exitCode(verdict.verdict)
+        let outputFailed = false
+        if (summary) {
+          try {
+            writeGithubSummary(verdict, summary, process.env.GITHUB_SHA)
+          } catch (error) {
+            console.error(`agt could not write the GitHub summary: ${(error as Error).message}`)
+            outputFailed = true
+          }
+        }
+        if (publish) {
+          try {
+            await publish(verdict, plan && sharedImpactMap(plan, observed))
+          } catch (error) {
+            console.error(`agt could not share this check: ${(error as Error).message}`)
+            outputFailed = true
+          }
+        }
+        return code || (outputFailed ? 70 : 0)
+      }
+      case 'impact': {
+        if (typeof flags.output !== 'string' || !/\.html$/i.test(flags.output)) {
+          console.error('agt impact requires --output <file.html>')
+          return 64
+        }
+        const output = resolve(cwd, flags.output)
+        const config = loadConfig(cwd)
+        const result = await check({
+          ...config,
+          dry: true,
+          includeObservations: true,
+          project: (flags.project as string[] | undefined) ?? config.project,
+        })
+        writeImpactReport(output, result)
+        console.log(output)
+        return 0
+      }
+      case 'shared': {
         console.log(
-          flags.json
-            ? JSON.stringify(flags.dry ? { ...verdict, owed } : verdict)
-            : formatVerdict(verdict),
+          JSON.stringify(
+            await sharedChecks(cwd, flags.commit as string | undefined),
+            null,
+            flags.json ? undefined : 2,
+          ),
         )
-        return exitCode(verdict.verdict)
+        return 0
       }
       case 'accept': {
         if (typeof flags.reason !== 'string' || !flags.reason.trim()) {
@@ -86,7 +179,11 @@ export async function main(argv: string[]): Promise<number> {
           agents,
           mcp: flags.mcp === true,
         })
-        console.log(written.length > 0 ? `wrote ${written.join(', ')}` : 'nothing to do: pass --claude-code, --codex or --mcp')
+        console.log(
+          written.length > 0
+            ? `wrote ${written.join(', ')}`
+            : 'nothing to do: pass --claude-code, --codex or --mcp',
+        )
         return 0
       }
       case 'gc': {
@@ -94,6 +191,8 @@ export async function main(argv: string[]): Promise<number> {
         console.log(`removed ${removed}, kept ${kept}`)
         return 0
       }
+      case 'install-browsers':
+        return installBrowsers(loadConfig(cwd).cwd, rest)
       case 'hook':
         return await runHook(await readStdin(), cwd)
       case 'mcp':
@@ -102,8 +201,7 @@ export async function main(argv: string[]): Promise<number> {
         console.error(USAGE)
         return 64
     }
-  }
-  catch (error) {
+  } catch (error) {
     // Never a verdict: a tool that could not run has proven nothing.
     console.error(`agt could not run: ${error instanceof Error ? error.message : String(error)}`)
     return 70

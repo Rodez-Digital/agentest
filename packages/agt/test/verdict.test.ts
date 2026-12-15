@@ -31,6 +31,7 @@ const verdictOf = (input: Partial<Parameters<typeof buildVerdict>[0]>) =>
     state: 'st',
     total: 3,
     ran: 1,
+    reused: 2,
     failures: [],
     weakened: [],
     unproven: [],

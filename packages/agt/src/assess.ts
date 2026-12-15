@@ -1,6 +1,9 @@
 import type { Declarations, ModuleChange } from './declarations.ts'
+import type { ImpactResolver } from './impact-resolution.ts'
+import type { ImpactRoute } from './impact.ts'
 import type { Evidence, Reason } from './types.ts'
-import { aliasesIn, diffModule, isModuleLink, mentions, parseDeclarations } from './declarations.ts'
+import { aliasesIn, diffModule, isModuleLink, mentions, parseDeclarations, privateLiteralReaders } from './declarations.ts'
+import { ImpactGraph } from './impact.ts'
 
 /** The tree as it is now, plus the bytes evidence was recorded against. */
 export interface TreeView {
@@ -24,10 +27,36 @@ interface KnownChange {
   change: ModuleChange | null
   detail: string
   uses: Map<string, BindingUse>
+  routes?: ImpactRoute[]
+  literalRoutes?: ImpactRoute[]
+  removed?: Set<string>
 }
 
 /** V8 names accessors `get x`; declarations name them `x`. */
 const plainName = (name: string) => name.replace(/^(?:get|set) /, '')
+
+function observedRoutes(routes: readonly ImpactRoute[], evidence: Evidence, snapshot?: 'before') {
+  const explained = new Set<string>()
+  const roots = new Set<string>()
+  const reasons: Reason[] = []
+  for (const route of routes) {
+    const dependency = evidence.modules[route.file]
+    if (!dependency || !(route.atLoad || dependency.executed.some(name => plainName(name) === route.symbol))) {
+      continue
+    }
+    explained.add(`${route.file}\0${route.atLoad ? '(at load)' : route.symbol}`)
+    const root = route.path[0]!.symbol
+    if (!roots.has(root)) {
+      roots.add(root)
+      reasons.push({
+        kind: 'dependency-path',
+        path: [...route.path, { file: evidence.test, kind: 'test' }],
+        ...(snapshot && { snapshot }),
+      })
+    }
+  }
+  return { reasons, explained }
+}
 
 /**
  * Decides, for each test, whether its evidence still holds for these bytes. Nothing here compares commits:
@@ -36,6 +65,7 @@ const plainName = (name: string) => name.replace(/^(?:get|set) /, '')
 export class Assessor {
   private changes = new Map<string, KnownChange>()
   private declarations = new Map<string, Declarations | null>()
+  private impact = new Map<string, ImpactGraph>()
   /** Modules changed in a way that could break their load, with the tests that load them. */
   private loadRisks = new Map<string, Evidence[]>()
 
@@ -45,6 +75,7 @@ export class Assessor {
     private state: string,
     /** Every module any evidence loaded: a changed binding can be used in any of them. */
     private allModules: readonly string[],
+    private resolveForProject: (project: string) => ImpactResolver | undefined = () => undefined,
   ) {}
 
   assess(evidence: Evidence): Reason[] {
@@ -53,6 +84,29 @@ export class Assessor {
     }
 
     const reasons: Reason[] = []
+    let previous: ImpactGraph | undefined
+    const priorDeclarations = new Map<string, Declarations | null>()
+    const priorText = (file: string) => {
+      const hash = evidence.modules[file]?.hash
+      return hash === undefined ? null : this.tree.blob(hash)
+    }
+    const prior = (file: string): Declarations | null => {
+      if (!priorDeclarations.has(file)) {
+        const text = priorText(file)
+        priorDeclarations.set(file, text === null ? null : parseDeclarations(text, file))
+      }
+      return priorDeclarations.get(file)!
+    }
+    const before = (file: string, bindings: ReadonlySet<string>) => {
+      if (!bindings.size) {
+        return []
+      }
+      previous ??= new ImpactGraph(Object.keys(evidence.modules), priorText, prior, this.resolveForProject(evidence.project))
+      return observedRoutes(previous.from(file, bindings), evidence, 'before').reasons
+    }
+    if (evidence.pending) {
+      reasons.push({ kind: 'unproven-last-run' })
+    }
     if (evidence.outcome === 'failed') {
       reasons.push({ kind: 'failed-last-run' })
     }
@@ -81,12 +135,20 @@ export class Assessor {
       }
       if (hash === null) {
         reasons.push({ kind: 'module-removed', file })
-      }
-      else if (file === evidence.test) {
+        if (SOURCE.test(file)) {
+          const bindings = new Set([...(prior(file) ?? [])]
+            .filter(([, declaration]) => declaration.kind !== 'statement')
+            .map(([symbol]) => symbol))
+          reasons.push(...before(file, bindings))
+        }
+      } else if (file === evidence.test) {
         reasons.push({ kind: 'test-changed', file })
-      }
-      else {
-        reasons.push(...this.moduleReasons(evidence, file, dependency.hash, hash))
+      } else {
+        const known = this.changeOf(evidence.project, file, dependency.hash, hash)
+        reasons.push(...this.moduleReasons(evidence, file, known))
+        if (known.removed) {
+          reasons.push(...before(file, known.removed))
+        }
       }
     }
     return reasons
@@ -96,7 +158,7 @@ export class Assessor {
   loadProbes(owed: ReadonlySet<string>): Map<string, Reason> {
     const probes = new Map<string, Reason>()
     for (const [file, loaders] of this.loadRisks) {
-      if (loaders.some(evidence => owed.has(evidence.id))) {
+      if (loaders.some((evidence) => owed.has(evidence.id))) {
         continue
       }
       const fastest = loaders.toSorted((a, b) => a.durationMs - b.durationMs)[0]
@@ -107,8 +169,7 @@ export class Assessor {
     return probes
   }
 
-  private moduleReasons(evidence: Evidence, file: string, before: string, now: string): Reason[] {
-    const known = this.changeOf(file, before, now)
+  private moduleReasons(evidence: Evidence, file: string, known: KnownChange): Reason[] {
     const { change } = known
     if (change === null) {
       return [{ kind: 'module-changed', file, detail: known.detail }]
@@ -122,8 +183,16 @@ export class Assessor {
       this.loadRisks.set(file, loaders)
     }
 
+    const dependency = evidence.modules[file]!
+    if (known.literalRoutes && dependency.observedFunctions) {
+      const observed = new Set(dependency.observedFunctions)
+      if (known.literalRoutes.every(route => observed.has(route.symbol))) {
+        return observedRoutes(known.literalRoutes, evidence).reasons
+      }
+    }
+
     const reasons: Reason[] = []
-    const executed = new Set(evidence.modules[file]!.executed.map(plainName))
+    const executed = new Set(dependency.executed.map(plainName))
     for (const name of change.functions) {
       if (executed.has(name)) {
         reasons.push({ kind: 'function-changed', file, name })
@@ -133,18 +202,22 @@ export class Assessor {
     if (reasons.length > 0) {
       return reasons
     }
+    const { explained, reasons: traced } = observedRoutes(known.routes ?? [], evidence)
+    reasons.push(...traced)
     for (const [usedIn, use] of known.uses) {
       const dependency = evidence.modules[usedIn]
       if (!dependency) {
         continue
       }
       if (use.atLoad) {
-        reasons.push({ kind: 'binding-used', file, name: '(at load)', usedIn })
+        if (!explained.has(`${usedIn}\0(at load)`)) {
+          reasons.push({ kind: 'binding-used', file, name: '(at load)', usedIn })
+        }
         continue
       }
       const ran = new Set(dependency.executed.map(plainName))
       for (const name of use.functions) {
-        if (ran.has(name)) {
+        if (ran.has(name) && !explained.has(`${usedIn}\0${name}`)) {
           reasons.push({ kind: 'binding-used', file, name, usedIn })
         }
       }
@@ -152,37 +225,65 @@ export class Assessor {
     return reasons
   }
 
-  private changeOf(file: string, before: string, now: string): KnownChange {
-    const key = `${file}\0${before}\0${now}`
+  private changeOf(project: string, file: string, before: string, now: string): KnownChange {
+    const key = `${project}\0${file}\0${before}\0${now}`
     const cached = this.changes.get(key)
     if (cached) {
       return cached
     }
-    const known = this.computeChange(file, before)
+    const known = this.computeChange(project, file, before)
     this.changes.set(key, known)
     return known
   }
 
-  private computeChange(file: string, before: string): KnownChange {
+  private computeChange(project: string, file: string, before: string): KnownChange {
     const uses = new Map<string, BindingUse>()
     if (!SOURCE.test(file)) {
       return { change: null, detail: 'not a source module', uses }
     }
     const old = this.tree.blob(before)
-    const current = this.tree.text(file)
-    if (old === null || current === null) {
+    const text = this.tree.text(file)
+    const current = this.parsed(file)
+    if (old === null || text === null || current === null) {
       return { change: null, detail: 'previous content is not recorded', uses }
     }
-    const change = diffModule(parseDeclarations(old, file), parseDeclarations(current, file))
+    const earlier = parseDeclarations(old, file)
+    const change = diffModule(earlier, current)
+    const removed = new Set([...earlier].filter(([symbol, declaration]) =>
+      declaration.kind !== 'statement' && !current.has(symbol),
+    ).map(([symbol]) => symbol))
     if (change.loadTime === null && change.affected.size > 0) {
+      let graph = this.impact.get(project)
+      if (!graph) {
+        graph = new ImpactGraph(this.allModules, path => this.tree.text(path), path => this.parsed(path), this.resolveForProject(project))
+        this.impact.set(project, graph)
+      }
       this.collectUses(file, change.affected, uses)
+      const live = new Set([...change.changed].filter(symbol => current.has(symbol)))
+      const readers = privateLiteralReaders(old, text, file, change.changed)
+      const literalRoutes = readers && [...readers].flatMap(([literal, names]) =>
+        [...names].map((symbol): ImpactRoute => ({
+          file,
+          symbol,
+          atLoad: false,
+          path: [
+            { file, symbol: literal, kind: 'change' },
+            { file, symbol, kind: 'execution' },
+          ],
+        })),
+      )
+      return { change, detail: '', uses, removed, literalRoutes, routes: graph.from(file, live) }
     }
-    return { change, detail: '', uses }
+    return { change, detail: '', uses, removed }
   }
 
-  private collectUses(file: string, affected: ReadonlySet<string>, uses: Map<string, BindingUse>): void {
+  private collectUses(
+    file: string,
+    affected: ReadonlySet<string>,
+    uses: Map<string, BindingUse>,
+  ): void {
     const names = new Set(affected)
-    const others = this.allModules.filter(module => module !== file && SOURCE.test(module))
+    const others = this.allModules.filter((module) => module !== file && SOURCE.test(module))
 
     // Aliases can chain through barrels, so grow the set of names until it settles.
     for (let grew = true; grew;) {
@@ -213,8 +314,7 @@ export class Assessor {
         const use = uses.get(module) ?? { functions: new Set<string>(), atLoad: false }
         if (declaration.kind === 'function') {
           use.functions.add(name)
-        }
-        else {
+        } else {
           use.atLoad = true
         }
         uses.set(module, use)

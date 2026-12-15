@@ -4,6 +4,8 @@ export interface ModuleDependency {
   hash: string
   /** Names of the module's functions that executed. */
   executed: string[]
+  /** Function names present in precise coverage, even when their call count was zero. */
+  observedFunctions?: string[]
 }
 
 /** What one test file proved, against which bytes. One record per test file, replaced by the next run. */
@@ -13,6 +15,8 @@ export interface Evidence {
   test: string
   project: string
   outcome: 'passed' | 'failed'
+  /** A newer attempt started without leaving trustworthy replacement evidence. */
+  pending?: true
   at: string
   /** Fails `assess` as a whole when different: runtime, lockfiles, configuration. */
   environment: string
@@ -37,9 +41,18 @@ export interface Evidence {
   durationMs: number
 }
 
+export type ImpactStep =
+  | {
+      kind: 'change' | 'import' | 'export' | 'reference' | 'execution' | 'load'
+      file: string
+      symbol: string
+    }
+  | { kind: 'test'; file: string }
+
 export type Reason =
   | { kind: 'no-evidence' }
   | { kind: 'failed-last-run' }
+  | { kind: 'unproven-last-run' }
   | { kind: 'environment-changed' }
   | { kind: 'env-changed'; name: string }
   | { kind: 'opaque-tree-changed'; process: string }
@@ -50,7 +63,31 @@ export type Reason =
   | { kind: 'module-changed'; file: string; detail: string }
   | { kind: 'function-changed'; file: string; name: string }
   | { kind: 'binding-used'; file: string; name: string; usedIn: string }
+  | { kind: 'dependency-path'; path: ImpactStep[]; snapshot?: 'before' }
   | { kind: 'load-probe'; file: string }
+  | { kind: 'unobserved-suite'; suite: SuiteName }
+
+export type SuiteName = 'vitest' | 'playwright'
+
+export interface SuiteTimings {
+  setupMs: number
+  planMs: number
+  runnerMs: number
+  evidenceMs: number
+  /** Sums across files, so concurrent workers can exceed elapsed runner time. */
+  workerTotalsMs: { prepare: number; environment: number; setup: number; collect: number; tests: number }
+}
+
+export type SuiteSummary =
+  | {
+      suite: SuiteName
+      verdict: Verdict['verdict']
+      state: string
+      tests: Verdict['tests']
+      durationMs: number
+      timings?: SuiteTimings
+    }
+  | { suite: SuiteName; verdict: 'unavailable'; reason: string }
 
 export interface Failure {
   test: string
@@ -95,4 +132,7 @@ export interface Verdict {
   /** Time spent waiting for another session's check on this worktree. */
   waitedMs: number
   durationMs: number
+  /** Runner artifacts retained for diagnosis. */
+  artifacts?: string[]
+  suites?: SuiteSummary[]
 }

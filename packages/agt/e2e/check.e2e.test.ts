@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, expect, test } from 'vitest'
@@ -22,11 +23,13 @@ function write(path: string, content: string) {
   writeFileSync(file, content)
 }
 
-function agt(...args: string[]) {
-  const result = spawnSync(process.execPath, [bin, ...args, '--json'], { cwd: repo, encoding: 'utf8' })
+function agtIn(cwd: string, ...args: string[]) {
+  const result = spawnSync(process.execPath, [bin, ...args, '--json'], { cwd, encoding: 'utf8' })
   const verdict = result.stdout ? JSON.parse(result.stdout) : null
   return { status: result.status, stderr: result.stderr, verdict }
 }
+
+const agt = (...args: string[]) => agtIn(repo, ...args)
 
 function git(...args: string[]) {
   execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' })
@@ -43,43 +46,431 @@ beforeAll(() => {
   write('vitest.config.mjs', 'export default {}')
   write('data.json', '{"limit":1}')
   write('src/hub.ts', HUB('["a"]'))
-  write('uses-keys.test.ts', `
+  write(
+    'uses-keys.test.ts',
+    `
     import { expect, test } from 'vitest'
     import { keys } from './src/hub'
     test('keys', () => { expect(keys()).toHaveLength(1); expect(keys()[0]).toBe('a') })
-  `)
-  write('uses-other.test.ts', `
+  `,
+  )
+  write(
+    'uses-other.test.ts',
+    `
     import { expect, test } from 'vitest'
     import { other } from './src/hub'
     test('other', () => { expect(other()).toBe(1) })
-  `)
-  write('reads-data.test.ts', `
+  `,
+  )
+  write(
+    'reads-data.test.ts',
+    `
     import { readFileSync } from 'node:fs'
     import { expect, test } from 'vitest'
     test('data', () => { expect(JSON.parse(readFileSync('data.json', 'utf8')).limit).toBe(1) })
-  `)
-  git('add', '-A')
-  git('commit', '-qm', 'fixture')
+  `,
+  )
 }, 60_000)
 
 afterAll(() => {
   rmSync(repo, { recursive: true, force: true })
 })
 
-test('proves the tree, then owes nothing', () => {
+test('proves the tree before the first commit and invalidates untracked project inputs', () => {
+  const dry = agt('check', '--dry')
+  expect(dry.status).toBe(2)
+  expect(dry.verdict).toMatchObject({ verdict: 'unproven', tests: { total: 3, ran: 0, reused: 0 } })
+
   const first = agt('check')
   expect(first.stderr).toBe('')
   expect(first.status).toBe(0)
   expect(first.verdict).toMatchObject({ verdict: 'proven', tests: { total: 3, ran: 3, reused: 0 } })
 
   expect(agt('check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 0, reused: 3 } })
+
+  write('package.json', '{"name":"fixture-renamed","type":"module"}')
+  expect(agt('check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 3, reused: 0 } })
+
+  git('add', '-A')
+  git('commit', '-qm', 'fixture')
+})
+
+test('a project under the system temp directory still observes its source dependencies', () => {
+  const project = mkdtempSync(join(tmpdir(), 'agt-project-'))
+  try {
+    execFileSync('git', ['init', '-q', project])
+    mkdirSync(join(project, 'node_modules'))
+    symlinkSync(resolve(here, '../../vitest'), join(project, 'node_modules/vitest'), 'junction')
+    writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
+    writeFileSync(join(project, 'math.mjs'), 'export function total() { return 7 }')
+    writeFileSync(
+      join(project, 'math.test.mjs'),
+      `
+      import { existsSync, mkdirSync } from 'node:fs'
+      import { expect, test } from 'vitest'
+      import { total } from './math.mjs'
+      test('initializes a cache in the dependency directory', () => {
+        expect(existsSync('node_modules')).toBe(true)
+        mkdirSync('node_modules/.test-cache', { recursive: true })
+      })
+      test('total', () => expect(total()).toBe(7))
+    `,
+    )
+    expect(agtIn(project, 'check').status).toBe(0)
+    writeFileSync(join(project, 'math.mjs'), 'export function total() { return 8 }')
+    expect(agtIn(project, 'check').status).toBe(1)
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('keeps evidence for a registered callback that did not execute', () => {
+  const project = mkdtempSync(join(here, '.repo-'))
+  try {
+    execFileSync('git', ['init', '-q', project])
+    writeFileSync(join(project, 'package.json'), '{"type":"module"}')
+    writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
+    const image = join(project, 'image.ts')
+    const source = (width: number) => `const WIDTH = ${width}\nexport function resize() { return WIDTH }`
+    writeFileSync(image, source(1000))
+    writeFileSync(join(project, 'registry.ts'), `
+      import { resize } from './image'
+      export function register(add: (callback: () => number) => void) { add(() => resize()) }
+    `)
+    writeFileSync(join(project, 'registration.test.ts'), `
+      import { expect, test } from 'vitest'
+      import { register } from './registry'
+      test('registers a resize callback', () => register(callback => expect(typeof callback).toBe('function')))
+    `)
+    writeFileSync(join(project, 'resize.test.ts'), `
+      import { expect, test } from 'vitest'
+      import { register } from './registry'
+      test('resizes to the expected width', () => register(callback => expect(callback()).toBe(1000)))
+    `)
+    const baseline = agtIn(project, 'check')
+    expect(baseline.verdict).toMatchObject({ verdict: 'proven', tests: { total: 2, ran: 2 } })
+    writeFileSync(image, source(900))
+    expect(agtIn(project, 'check', '--dry').verdict.owed).toMatchObject([{
+      test: 'resize.test.ts',
+      reasons: [{
+        kind: 'dependency-path',
+        path: [
+          { kind: 'change', file: 'image.ts', symbol: 'WIDTH' },
+          { kind: 'execution', file: 'image.ts', symbol: 'resize' },
+          { kind: 'test', file: 'resize.test.ts' },
+        ],
+      }],
+    }])
+    const incremental = agtIn(project, 'check')
+    const full = agtIn(project, 'check', '--all')
+    expect(incremental.verdict.tests).toEqual({ total: 2, ran: 1, reused: 1 })
+    expect(full.verdict.tests).toEqual({ total: 2, ran: 2, reused: 0 })
+    expect(incremental.verdict.failures).toMatchObject([{ testFile: 'resize.test.ts' }])
+    expect(full.verdict.failures).toMatchObject([{ testFile: 'resize.test.ts' }])
+    expect(incremental.status).toBe(1)
+    expect(full.status).toBe(1)
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('traces an impact through Vite and TypeScript aliases and agrees with a full run', () => {
+  const project = mkdtempSync(join(here, '.repo-'))
+  try {
+    execFileSync('git', ['init', '-q', project])
+    writeFileSync(join(project, 'package.json'), '{"type":"module"}')
+    writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
+    writeFileSync(join(project, 'vitest.config.mjs'), `
+      import { fileURLToPath } from 'node:url'
+      export default {
+        resolve: {
+          alias: { '@rates': fileURLToPath(new URL('./rates.ts', import.meta.url)) },
+          tsconfigPaths: true,
+        },
+      }
+    `)
+    writeFileSync(join(project, 'tsconfig.json'), '{"compilerOptions":{"paths":{"@shared/*":["./*"]}}}')
+    const rates = join(project, 'rates.ts')
+    const ratesFile = (rate?: number) => `export const OTHER = 0\n${rate === undefined ? '' : `export const RATE = ${rate}`}`
+    writeFileSync(rates, ratesFile(1))
+    writeFileSync(join(project, 'pricing.ts'), 'export * as pricing from "@rates"')
+    writeFileSync(
+      join(project, 'checkout.ts'),
+      `
+      import { pricing as table } from '@shared/pricing'
+      export function quote(key: string) { return table[key as keyof typeof table] }
+      export function label() { return 'Checkout' }
+    `,
+    )
+    writeFileSync(
+      join(project, 'quote.test.ts'),
+      `
+      import { expect, test } from 'vitest'
+      import { quote } from './checkout'
+      test('original rate', () => expect(quote('RA' + 'TE')).toBe(1))
+    `,
+    )
+    writeFileSync(
+      join(project, 'label.test.ts'),
+      `
+      import { expect, test } from 'vitest'
+      import { label } from './checkout'
+      test('checkout label', () => expect(label()).toBe('Checkout'))
+    `,
+    )
+    const baseline = agtIn(project, 'check')
+    expect(baseline.verdict).toMatchObject({ verdict: 'proven', tests: { total: 2, ran: 2 } })
+    writeFileSync(rates, ratesFile(2))
+    const dry = agtIn(project, 'check', '--dry')
+    expect(dry.verdict.owed).toMatchObject([
+      {
+        test: 'quote.test.ts',
+        reasons: [
+          {
+            kind: 'dependency-path',
+            path: [
+              { file: 'rates.ts', symbol: 'RATE', kind: 'change' },
+              { file: 'pricing.ts', symbol: 'pricing' },
+              { file: 'checkout.ts', symbol: 'table' },
+              { file: 'checkout.ts', symbol: 'quote' },
+              { file: 'quote.test.ts', kind: 'test' },
+            ],
+          },
+        ],
+      },
+    ])
+    const text = spawnSync(process.execPath, [bin, 'check', '--dry'], { cwd: project, encoding: 'utf8' })
+    expect(text.stdout).toMatch(
+      /impact: rates\.ts#RATE → pricing\.ts#pricing → checkout\.ts#table → checkout\.ts#quote → quote\.test\.ts/,
+    )
+    const reportFile = join(project, '.git', 'impact.html')
+    const visual = spawnSync(process.execPath, [bin, 'impact', '--output', reportFile], { cwd: project, encoding: 'utf8' })
+    expect(visual.status, visual.stderr || visual.stdout).toBe(0)
+    const html = readFileSync(reportFile, 'utf8')
+    const payload = JSON.parse(html.match(/<script type="application\/json" id="impact-data">([^]*?)<\/script>/)![1]!)
+    expect(payload.selected.map((test: { file: string }) => test.file)).toEqual(['quote.test.ts'])
+    expect(payload.observed).toEqual(expect.arrayContaining([
+      expect.objectContaining({ test: 'label.test.ts', modules: expect.arrayContaining([
+        { file: 'checkout.ts', functions: ['label'] },
+      ]) }),
+    ]))
+    const incremental = agtIn(project, 'check')
+    const full = agtIn(project, 'check', '--all')
+    expect(incremental.verdict.tests).toEqual({ total: 2, ran: 1, reused: 1 })
+    expect(full.verdict.tests).toEqual({ total: 2, ran: 2, reused: 0 })
+    expect(
+      incremental.verdict.failures.map((failure: { testFile: string }) => failure.testFile),
+    ).toEqual(['quote.test.ts'])
+    expect(full.verdict.failures.map((failure: { testFile: string }) => failure.testFile)).toEqual([
+      'quote.test.ts',
+    ])
+    expect(incremental.status).toBe(1)
+    expect(full.status).toBe(1)
+    writeFileSync(rates, ratesFile(1))
+    expect(agtIn(project, 'check').status).toBe(0)
+
+    writeFileSync(rates, ratesFile())
+    const removed = agtIn(project, 'check', '--dry')
+    expect(removed.verdict.owed).toMatchObject([{
+      test: 'quote.test.ts',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({ kind: 'dependency-path', snapshot: 'before' }),
+      ]),
+    }])
+    const partialAfterRemoval = agtIn(project, 'check')
+    const fullAfterRemoval = agtIn(project, 'check', '--all')
+    expect(partialAfterRemoval.verdict.tests).toEqual({ total: 2, ran: 1, reused: 1 })
+    expect(fullAfterRemoval.verdict.tests).toEqual({ total: 2, ran: 2, reused: 0 })
+    expect(partialAfterRemoval.verdict.failures.map((failure: { testFile: string }) => failure.testFile)).toEqual(['quote.test.ts'])
+    expect(fullAfterRemoval.verdict.failures.map((failure: { testFile: string }) => failure.testFile)).toEqual(['quote.test.ts'])
+    expect(partialAfterRemoval.status).toBe(1)
+    expect(fullAfterRemoval.status).toBe(1)
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('one check runs the configured unit and browser suites', () => {
+  const project = mkdtempSync(join(here, '.repo-'))
+  try {
+    execFileSync('git', ['init', '-q', project])
+    mkdirSync(join(project, 'node_modules'))
+    symlinkSync(resolve(here, '..'), join(project, 'node_modules/agt'), 'junction')
+    writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
+    writeFileSync(join(project, 'agt.config.json'), '{"suites":["vitest","playwright"]}')
+    writeFileSync(
+      join(project, 'vitest.config.mjs'),
+      "export default { test: { include: ['unit.test.mjs'] } }",
+    )
+    writeFileSync(
+      join(project, 'unit.test.mjs'),
+      `
+      import { expect, test } from 'agt/unit'
+      test('unit', () => expect(2 + 2).toBe(4))
+    `,
+    )
+    writeFileSync(
+      join(project, 'playwright.config.mjs'),
+      `
+      import { defineConfig } from 'agt/browser'
+      export default defineConfig({ testMatch: '**/browser.spec.mjs', workers: 1 })
+    `,
+    )
+    const writeSpec = (expected: string) =>
+      writeFileSync(
+        join(project, 'browser.spec.mjs'),
+        `
+      import { expect, test } from 'agt/browser'
+      test('browser', async ({ page }) => {
+        await page.setContent('<h1>AgentTest</h1>')
+        await expect(page.getByRole('heading')).toHaveText('${expected}', { timeout: 500 })
+      })
+    `,
+      )
+    writeSpec('AgentTest')
+    const plan = agtIn(project, 'check', '--dry')
+    expect(plan.status).toBe(2)
+    expect(plan.verdict.tests).toMatchObject({ total: 2, ran: 0, reused: 0 })
+    expect(agtIn(project, 'check').verdict).toMatchObject({
+      verdict: 'proven',
+      tests: { total: 2, ran: 2, reused: 0 },
+    })
+    expect(agtIn(project, 'check').verdict).toMatchObject({
+      verdict: 'proven',
+      tests: { total: 2, ran: 1, reused: 1 },
+      suites: [
+        {
+          suite: 'vitest',
+          verdict: 'proven',
+          tests: { ran: 0, reused: 1 },
+          timings: { runnerMs: 0 },
+        },
+        { suite: 'playwright', verdict: 'proven', tests: { ran: 1, reused: 0 } },
+      ],
+    })
+    writeSpec('Wrong heading')
+    const failed = agtIn(project, 'check')
+    expect(failed.status).toBe(1)
+    expect(failed.verdict.failures[0]).toMatchObject({ testFile: 'browser.spec.mjs' })
+    expect(failed.verdict.suites).toMatchObject([
+      { suite: 'vitest', verdict: 'proven' },
+      { suite: 'playwright', verdict: 'failing' },
+    ])
+    writeSpec('AgentTest')
+    expect(agtIn(project, 'check').status).toBe(0)
+
+    writeFileSync(
+      join(project, 'playwright.config.mjs'),
+      "throw new Error('injected config failure')",
+    )
+    const unavailable = agtIn(project, 'check')
+    expect(unavailable.status).toBe(2)
+    expect(unavailable.verdict).toMatchObject({
+      verdict: 'unproven',
+      suites: [
+        { suite: 'vitest', verdict: 'proven' },
+        { suite: 'playwright', verdict: 'unavailable' },
+      ],
+    })
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('a runner error cannot seed or revive passing evidence', () => {
+  const project = mkdtempSync(join(here, '.repo-'))
+  try {
+    execFileSync('git', ['init', '-q', project])
+    writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
+    writeFileSync(
+      join(project, 'task.test.mjs'),
+      `
+      import { existsSync } from 'node:fs'
+      import { setTimeout as sleep } from 'node:timers/promises'
+      import { expect, test } from 'vitest'
+      test('passes its assertion', async () => {
+        expect(1).toBe(1)
+        if (existsSync('.git/runner-crash')) {
+          setTimeout(() => { throw new Error('injected runner error') }, 0)
+          await sleep(50)
+        }
+      })
+    `,
+    )
+    const fault = join(project, '.git/runner-crash')
+    writeFileSync(fault, '')
+    const cold = agtIn(project, 'check')
+    expect(cold.stderr).toBe('')
+    expect(cold.status).toBe(2)
+    expect(cold.verdict.unproven).toEqual([
+      { test: '(run)', reason: 'unhandled error: injected runner error' },
+    ])
+    expect(agtIn(project, 'check').status).toBe(2)
+
+    rmSync(fault)
+    expect(agtIn(project, 'check').status).toBe(0)
+    writeFileSync(fault, '')
+    expect(agtIn(project, 'check', '--all').status).toBe(2)
+    expect(agtIn(project, 'check').status).toBe(2)
+    rmSync(fault)
+    expect(agtIn(project, 'check').verdict).toMatchObject({
+      verdict: 'proven',
+      tests: { ran: 1, reused: 0 },
+    })
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test('discovered specs outside the repository are never silently proven', () => {
+  const fixture = mkdtempSync(join(here, '.repo-'))
+  const project = join(fixture, 'project')
+  const outside = join(fixture, 'outside')
+  try {
+    mkdirSync(project)
+    mkdirSync(outside)
+    execFileSync('git', ['init', '-q', project])
+    writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
+    writeFileSync(
+      join(project, 'vitest.config.mjs'),
+      `
+      import { fileURLToPath } from 'node:url'
+      export default { test: { projects: [{
+        root: fileURLToPath(new URL('../outside/', import.meta.url)),
+        test: { name: 'outside', include: ['*.test.mjs'] },
+      }] } }
+    `,
+    )
+    writeFileSync(
+      join(outside, 'external.test.mjs'),
+      `
+      import { expect, test } from 'vitest'
+      test('external', () => expect(1).toBe(1))
+    `,
+    )
+    for (const flags of [[], ['--dry']]) {
+      const result = agtIn(project, 'check', ...flags)
+      expect(result.status).toBe(2)
+      expect(result.verdict).toMatchObject({
+        verdict: 'unproven',
+        tests: { total: 1, ran: 0, reused: 0 },
+        unproven: [{ reason: 'Vitest spec is outside the repository' }],
+      })
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
 })
 
 test('a changed function owes only the test that executed it', () => {
   write('src/hub.ts', HUB('["a"]', '1 + 0'))
   const dry = agt('check', '--dry')
+  expect(dry.verdict).toMatchObject({ verdict: 'unproven', tests: { total: 3, ran: 0, reused: 2 } })
   expect(dry.verdict.owed).toMatchObject([
-    { test: 'uses-other.test.ts', reasons: [{ kind: 'function-changed', file: 'src/hub.ts', name: 'other' }] },
+    {
+      test: 'uses-other.test.ts',
+      reasons: [{ kind: 'function-changed', file: 'src/hub.ts', name: 'other' }],
+    },
   ])
   expect(agt('check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 1, reused: 2 } })
 })
@@ -107,11 +498,14 @@ test('a changed file read from disk owes the test that read it', () => {
 })
 
 test('a weakened test is reported, survives a rerun, and clears only by accepting it', () => {
-  write('uses-keys.test.ts', `
+  write(
+    'uses-keys.test.ts',
+    `
     import { expect, test } from 'vitest'
     import { keys } from './src/hub'
     test('keys', () => { expect(keys()).toHaveLength(1) })
-  `)
+  `,
+  )
   const weakened = agt('check')
   expect(weakened.status).toBe(3)
   expect(weakened.verdict).toMatchObject({
@@ -121,16 +515,22 @@ test('a weakened test is reported, survives a rerun, and clears only by acceptin
 
   expect(agt('check').status).toBe(3)
 
-  const accepted = spawnSync(process.execPath, [bin, 'accept', '--reason', 'covered elsewhere'], { cwd: repo, encoding: 'utf8' })
+  const accepted = spawnSync(process.execPath, [bin, 'accept', '--reason', 'covered elsewhere'], {
+    cwd: repo,
+    encoding: 'utf8',
+  })
   expect(accepted.status).toBe(0)
   expect(agt('check').verdict.verdict).toBe('proven')
 })
 
 test('an environment variable a test read is part of what it proved', () => {
-  write('reads-env.test.ts', `
+  write(
+    'reads-env.test.ts',
+    `
     import { expect, test } from 'vitest'
     test('env', () => { expect(process.env.AGT_FIXTURE ?? 'unset').toBeTypeOf('string') })
-  `)
+  `,
+  )
   expect(agt('check').status).toBe(0)
   const changed = spawnSync(process.execPath, [bin, 'check', '--json'], {
     cwd: repo,
@@ -144,9 +544,17 @@ test('an environment variable a test read is part of what it proved', () => {
 
 test('the stop hook blocks once on what the session broke', () => {
   const hook = (event: object) =>
-    spawnSync(process.execPath, [bin, 'hook'], { cwd: repo, encoding: 'utf8', input: JSON.stringify(event) })
+    spawnSync(process.execPath, [bin, 'hook'], {
+      cwd: repo,
+      encoding: 'utf8',
+      input: JSON.stringify(event),
+    })
   const base = { session_id: 's1', cwd: repo }
-  hook({ ...base, hook_event_name: 'PostToolUse', tool_input: { file_path: join(repo, 'src/hub.ts') } })
+  hook({
+    ...base,
+    hook_event_name: 'PostToolUse',
+    tool_input: { file_path: join(repo, 'src/hub.ts') },
+  })
   write('src/hub.ts', HUB('["a"]', '2'))
 
   const first = hook({ ...base, hook_event_name: 'Stop' })
@@ -160,36 +568,70 @@ test('the stop hook blocks once on what the session broke', () => {
 })
 
 test('init replaces AgentTest and keeps everything else', () => {
-  const agentTest = { hooks: [{ type: 'command', command: 'node platform/node_modules/x/bin/agenttest.mjs hook claude-code' }] }
-  write('.claude/settings.json', JSON.stringify({
-    hooks: { SessionStart: [agentTest], Stop: [agentTest, { hooks: [{ type: 'command', command: 'keep-me' }] }] },
-  }))
-  write('.mcp.json', JSON.stringify({ mcpServers: { agenttest: { command: 'node', args: ['x/agenttest.mjs', 'mcp'] }, other: { command: 'o' } } }))
+  const agentTest = {
+    hooks: [
+      {
+        type: 'command',
+        command: 'node platform/node_modules/x/bin/agenttest.mjs hook claude-code',
+      },
+    ],
+  }
+  write(
+    '.claude/settings.json',
+    JSON.stringify({
+      hooks: {
+        SessionStart: [agentTest],
+        Stop: [agentTest, { hooks: [{ type: 'command', command: 'keep-me' }] }],
+      },
+    }),
+  )
+  write(
+    '.mcp.json',
+    JSON.stringify({
+      mcpServers: {
+        agenttest: { command: 'node', args: ['x/agenttest.mjs', 'mcp'] },
+        other: { command: 'o' },
+      },
+    }),
+  )
   mkdirSync(join(repo, 'node_modules/agt/bin'), { recursive: true })
   writeFileSync(join(repo, 'node_modules/agt/bin/agt.mjs'), '')
-  const run = spawnSync(process.execPath, [bin, 'init', '--claude-code', '--mcp'], { cwd: repo, encoding: 'utf8' })
+  const run = spawnSync(process.execPath, [bin, 'init', '--claude-code', '--mcp'], {
+    cwd: repo,
+    encoding: 'utf8',
+  })
   expect(run.stdout).toContain('replaced 2 AgentTest entries')
   const settings = JSON.parse(readFileSync(join(repo, '.claude/settings.json'), 'utf8'))
   expect(JSON.stringify(settings)).not.toContain('agenttest.mjs')
   expect(settings.hooks.SessionStart).toBeUndefined()
   expect(JSON.stringify(settings.hooks.Stop)).toContain('keep-me')
-  expect(Object.keys(JSON.parse(readFileSync(join(repo, '.mcp.json'), 'utf8')).mcpServers)).toEqual(['other', 'agt'])
+  expect(Object.keys(JSON.parse(readFileSync(join(repo, '.mcp.json'), 'utf8')).mcpServers)).toEqual(
+    ['other', 'agt'],
+  )
   rmSync(join(repo, '.claude'), { recursive: true })
   rmSync(join(repo, '.mcp.json'))
   rmSync(join(repo, 'node_modules'), { recursive: true })
 })
 
 test('init merges hooks and keeps what was there', () => {
-  write('.claude/settings.json', '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"keep-me"}]}]}}')
+  write(
+    '.claude/settings.json',
+    '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"keep-me"}]}]}}',
+  )
   mkdirSync(join(repo, 'node_modules/agt/bin'), { recursive: true })
   writeFileSync(join(repo, 'node_modules/agt/bin/agt.mjs'), '')
-  const run = spawnSync(process.execPath, [bin, 'init', '--claude-code', '--mcp'], { cwd: repo, encoding: 'utf8' })
+  const run = spawnSync(process.execPath, [bin, 'init', '--claude-code', '--mcp'], {
+    cwd: repo,
+    encoding: 'utf8',
+  })
   expect(run.status).toBe(0)
   const settings = JSON.parse(readFileSync(join(repo, '.claude/settings.json'), 'utf8'))
   expect(JSON.stringify(settings.hooks.Stop)).toContain('keep-me')
   expect(JSON.stringify(settings.hooks.Stop)).toContain('agt/bin/agt.mjs')
   spawnSync(process.execPath, [bin, 'init', '--claude-code'], { cwd: repo })
-  expect(JSON.parse(readFileSync(join(repo, '.claude/settings.json'), 'utf8')).hooks.Stop).toHaveLength(2)
+  expect(
+    JSON.parse(readFileSync(join(repo, '.claude/settings.json'), 'utf8')).hooks.Stop,
+  ).toHaveLength(2)
   rmSync(join(repo, '.claude'), { recursive: true })
   rmSync(join(repo, '.mcp.json'))
   rmSync(join(repo, 'node_modules'), { recursive: true })
@@ -207,11 +649,14 @@ test('tests run from the configured directory, wherever agt was started', () => 
   write('agt.config.json', '{"directory":"sub"}')
   write('sub/vitest.config.mjs', 'export default {}')
   write('sub/here.txt', 'found')
-  write('sub/cwd.test.ts', `
+  write(
+    'sub/cwd.test.ts',
+    `
     import { readFileSync } from 'node:fs'
     import { expect, test } from 'vitest'
     test('cwd', () => { expect(readFileSync('here.txt', 'utf8')).toBe('found') })
-  `)
+  `,
+  )
   const { verdict } = agt('check')
   expect(verdict.failures).toEqual([])
   expect(verdict.tests).toMatchObject({ total: 1, ran: 1 })

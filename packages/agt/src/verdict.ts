@@ -72,6 +72,7 @@ export function buildVerdict(input: {
   state: string
   total: number
   ran: number
+  reused: number
   failures: Failure[]
   weakened: Weakening[]
   unproven: Verdict['unproven']
@@ -103,7 +104,7 @@ export function buildVerdict(input: {
           ? 'weakened'
           : 'proven',
     state: input.state,
-    tests: { total: input.total, ran: input.ran, reused: input.total - input.ran },
+    tests: { total: input.total, ran: input.ran, reused: input.reused },
     failures: shown,
     omittedFailures: failures.length - shown.length,
     weakened,
@@ -118,10 +119,16 @@ export function exitCode(verdict: Verdict['verdict']): number {
   return { proven: 0, failing: 1, unproven: 2, weakened: 3 }[verdict]
 }
 
-function describeSuspect(reason: Failure['suspects'][number]): string {
+export function describeSuspect(reason: Failure['suspects'][number]): string {
   switch (reason.kind) {
     case 'function-changed': return `${reason.file}: ${reason.name} changed`
     case 'binding-used': return `${reason.file}: ${reason.name} via ${reason.usedIn}`
+    case 'dependency-path': {
+      const path = reason.path
+        .map(step => step.kind === 'test' ? step.file : `${step.file}#${step.symbol}`)
+        .join(' → ')
+      return reason.snapshot === 'before' ? `${path} (before the change)` : path
+    }
     case 'module-changed': return `${reason.file}: ${reason.detail}`
     case 'module-removed': return `${reason.file}: removed`
     case 'read-changed': return `${reason.file}: file it reads changed`
@@ -138,6 +145,14 @@ export function formatVerdict(v: Verdict): string {
   const lines = [
     `${v.verdict.toUpperCase()} ${v.state}: ${v.tests.ran} ran, ${v.tests.reused} still proven, ${v.tests.total} total, ${Math.round(v.durationMs / 100) / 10}s`,
   ]
+  if (v.suites && v.suites.length > 1) {
+    for (const suite of v.suites) {
+      const detail = suite.verdict === 'unavailable'
+        ? suite.reason
+        : `${suite.tests.ran} ran, ${suite.tests.reused} reused, ${suite.tests.total} total`
+      lines.push(`  ${suite.suite}: ${suite.verdict} (${detail})`)
+    }
+  }
   for (const failure of v.failures) {
     const at = failure.line ? `${failure.file}:${failure.line}` : failure.file
     lines.push('', `FAIL ${at}`, `  ${failure.test}`, `  ${failure.message.split('\n')[0]}`)
@@ -163,6 +178,9 @@ export function formatVerdict(v: Verdict): string {
   }
   for (const item of v.unproven) {
     lines.push(`UNPROVEN ${item.test}: ${item.reason}`)
+  }
+  for (const path of v.artifacts ?? []) {
+    lines.push(`Artifacts: ${path}`)
   }
   return lines.join('\n')
 }

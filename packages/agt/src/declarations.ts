@@ -72,6 +72,12 @@ export function parseDeclarations(text: string, path: string): Declarations {
       return
     }
     if (ts.isClassDeclaration(node) && node.name) {
+      // The class header selects the prototype chain when the module loads,
+      // even when none of the class's own method bodies changed.
+      out.set(`class-load:${node.name.text}`, {
+        kind: 'statement',
+        text: text.slice(node.getStart(source), node.members.pos),
+      })
       let rest = ''
       for (const member of node.members) {
         const isMethod
@@ -126,11 +132,84 @@ export function mentions(text: string, names: Iterable<string>): boolean {
   return false
 }
 
+// Mask only literal tokens, so every other byte (including exports and function bodies) must match.
+function privateLiterals(source: ts.SourceFile, changed: ReadonlySet<string>) {
+  const declarations = new Set<ts.Identifier>()
+  let masked = ''
+  let end = 0
+  for (const node of source.statements) {
+    if (!ts.isVariableStatement(node) || node.modifiers?.length
+      || !(node.declarationList.flags & ts.NodeFlags.Const)) {
+      continue
+    }
+    for (const { name, initializer } of node.declarationList.declarations) {
+      if (!ts.isIdentifier(name) || !changed.has(name.text) || !initializer
+        || !(ts.isNumericLiteral(initializer) || ts.isStringLiteral(initializer))) {
+        continue
+      }
+      declarations.add(name)
+      masked += `${source.text.slice(end, initializer.getStart(source))}\0`
+      end = initializer.end
+    }
+  }
+  if (declarations.size !== changed.size) {
+    return
+  }
+  return { declarations, masked: masked + source.text.slice(end) }
+}
+
+/** Certifies literal-only edits whose values are read exclusively inside named function bodies. */
+export function privateLiteralReaders(old: string, now: string, file: string, changed: ReadonlySet<string>) {
+  const parse = (text: string) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest)
+  const before = privateLiterals(parse(old), changed)
+  const source = parse(now)
+  const current = privateLiterals(source, changed)
+  if (!ts.isExternalModule(source) || !current || before?.masked !== current.masked) {
+    return
+  }
+
+  const { declarations } = current
+  const readers = new Map<string, Set<string>>()
+  let unknown = false
+  function visit(node: ts.Node, owner?: string): void {
+    if (ts.isIdentifier(node)) {
+      if (node.text === 'eval') {
+        unknown = true
+      } else if (changed.has(node.text) && !declarations.has(node)) {
+        if (!owner) {
+          unknown = true
+        } else {
+          const names = readers.get(node.text) ?? new Set()
+          names.add(owner)
+          readers.set(node.text, names)
+        }
+      }
+    }
+    if (!unknown) {
+      ts.forEachChild(node, child => visit(child, owner))
+    }
+  }
+  for (const node of source.statements) {
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      const { name, body } = node
+      ts.forEachChild(node, child => visit(child, child === body ? name.text : undefined))
+    } else {
+      visit(node)
+    }
+    if (unknown) {
+      return
+    }
+  }
+  return readers.size === changed.size ? readers : undefined
+}
+
 export interface ModuleChange {
   /** Top-level code changed, so every module that loads this one is affected. */
   loadTime: string | null
   /** Changed declarations and everything in the module that references them. */
   affected: Set<string>
+  /** Declarations whose own source changed, before propagating their impact. */
+  changed: Set<string>
   /** The affected ones that are functions: only tests that executed them can notice. */
   functions: Set<string>
   /** An affected value is computed at load, so the change could break the module's load. */
@@ -149,6 +228,7 @@ export function diffModule(before: Declarations, after: Declarations): ModuleCha
       return {
         loadTime: (b ?? a)!.text.slice(0, 80),
         affected,
+        changed: new Set(affected),
         functions: new Set(),
         mayBreakLoad: true,
       }
@@ -156,6 +236,7 @@ export function diffModule(before: Declarations, after: Declarations): ModuleCha
     affected.add(name)
   }
 
+  const changed = new Set(affected)
   for (let grew = true; grew;) {
     grew = false
     for (const [name, declaration] of after) {
@@ -176,6 +257,7 @@ export function diffModule(before: Declarations, after: Declarations): ModuleCha
       return {
         loadTime: declaration.text.slice(0, 80),
         affected,
+        changed,
         functions: new Set(),
         mayBreakLoad: true,
       }
@@ -186,6 +268,7 @@ export function diffModule(before: Declarations, after: Declarations): ModuleCha
   return {
     loadTime: null,
     affected,
+    changed,
     functions: new Set([...affected].filter(name => kindOf(name) === 'function')),
     mayBreakLoad: [...affected].some(name => kindOf(name) === 'computed'),
   }

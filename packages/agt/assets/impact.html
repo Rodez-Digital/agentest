@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>AGT · Impact map</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 15px/1.5 "Avenir Next", "Segoe UI", sans-serif;
+      color: #202b25;
+      background: #f3f5ef;
+      --paper: #fff;
+      --line: #d7dfd4;
+      --muted: #54645a;
+      --green: #245c43;
+      --panel: #f7f9f5;
+      --focus: #26734d;
+      --mono: "SFMono-Regular", Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header {
+      padding: 1.15rem clamp(1rem, 3vw, 2.5rem);
+      border-bottom: 1px solid var(--line);
+      background: var(--paper);
+      display: flex;
+      gap: .75rem 1.5rem;
+      flex-wrap: wrap;
+      align-items: baseline;
+    }
+    header strong { color: var(--green); font-size: 1.3rem; letter-spacing: -.05em; }
+    code { font: .85rem var(--mono); overflow-wrap: anywhere; }
+    header code { margin-inline-start: auto; color: var(--muted); }
+    main { padding: clamp(1rem, 3vw, 2.5rem); max-width: 100rem; margin-inline: auto; }
+    h1 { margin: 0; font-size: 2rem; letter-spacing: -.035em; line-height: 1.15; }
+    h2 { margin: 0; font-size: 1.05rem; }
+    p { margin: .5rem 0 0; }
+    .caption { color: var(--muted); font-size: .88rem; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .layout { margin-top: 1rem; background: var(--paper); border: 1px solid var(--line); border-radius: 7px; }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(13.5rem, 25%); }
+    .rail { min-width: 0; padding: 1rem; background: var(--panel); border-inline-start: 1px solid var(--line); border-end-end-radius: 7px; }
+    .test-control { display: flex; flex: 1 1 19rem; min-width: 0; align-items: center; gap: .6rem; font-size: .85rem; font-weight: 650; }
+    select { min-width: 0; width: min(100%, 24rem); min-height: 2.5rem; padding: .4rem .55rem; border: 1px solid #87978b; border-radius: 4px; background: white; color: inherit; font: inherit; }
+    :is(select, button, summary, .well):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .well:focus-visible { outline-offset: -2px; }
+    #test-file { display: block; margin-top: .35rem; color: var(--muted); font-size: .75rem; }
+    #reason { padding-left: 1rem; color: var(--muted); overflow-wrap: anywhere; font-size: .86rem; }
+    #reason li + li { margin-top: .4rem; }
+    .canvas { min-width: 0; }
+    .canvas-head { padding: .65rem .85rem; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: .65rem 1rem; justify-content: space-between; }
+    .canvas-footer { display: grid; gap: .3rem; padding: .55rem .85rem; border-top: 1px solid var(--line); }
+    .legend { display: flex; flex-wrap: wrap; gap: .55rem 1rem; color: var(--muted); font-size: .78rem; }
+    .legend span { display: inline-flex; gap: .35rem; align-items: center; }
+    .swatch { display: inline-block; width: 1rem; border-top: 2px solid #6f8373; }
+    .swatch.live { border-color: var(--green); }
+    .swatch.before { border-color: var(--green); border-top-style: dashed; }
+    .well { min-height: 16rem; max-height: 70dvh; overflow: auto; background: var(--paper); }
+    svg { display: block; width: 100%; height: auto; }
+    .well[data-fit="true"] svg { max-height: 65dvh; }
+    .zoom { display: flex; gap: .25rem; }
+    .zoom button {
+      min-width: 2.5rem;
+      min-height: 2.5rem;
+      padding: 0 .45rem;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: white;
+      color: var(--green);
+      font: inherit;
+      cursor: pointer;
+    }
+    .zoom button:hover { background: #edf4ee; }
+    .zoom button:disabled { opacity: .4; cursor: default; }
+    .zoom svg { width: .9rem; height: .9rem; margin-inline: auto; }
+    .edge { stroke: #c1cac5; stroke-width: 1; vector-effect: non-scaling-stroke; }
+    .edge.affected { stroke: #31875b; stroke-width: 2.25; }
+    .edge.before { stroke-dasharray: 5 4; }
+    .node { cursor: pointer; outline: none; }
+    .node .mark { stroke: #667d72; stroke-width: 1; fill: #dce5df; vector-effect: non-scaling-stroke; }
+    .node.affected .mark { stroke: #226745; fill: #46a471; }
+    .node.start .mark { stroke: #154e35; fill: #1f6344; }
+    .node .target { fill: transparent; }
+    .node text {
+      fill: #475b51;
+      font: 12px "Avenir Next", "Segoe UI", sans-serif;
+      stroke: white;
+      stroke-width: 3px;
+      paint-order: stroke;
+      pointer-events: none;
+    }
+    .node.affected text { fill: #16482f; font-weight: 650; }
+    .node.start text { font-size: 15px; }
+    .node:focus .mark, .node:hover .mark { stroke: #123d29; stroke-width: 3; }
+    .node:not(:focus):not(:hover) .overlap { visibility: hidden; }
+    #description { margin: 0; overflow-wrap: anywhere; font-size: .8rem; }
+    #routes { margin-top: 1rem; }
+    .route { border-top: 1px solid var(--line); padding-block: .6rem; }
+    .route summary { font-size: .85rem; font-weight: 650; cursor: pointer; }
+    .route ol { margin: .7rem 0 .1rem; padding: 0; list-style: none; }
+    .route li { position: relative; display: grid; gap: .15rem; padding: 0 0 .65rem 1.05rem; font-size: .8rem; }
+    .route li::before { content: ''; position: absolute; inset: .4em auto 0 .17rem; width: 1px; background: #9ab4a3; }
+    .route li::after { content: ''; position: absolute; top: .35em; left: 0; width: .4rem; height: .4rem; border-radius: 50%; background: var(--green); }
+    .route li:last-child { padding-bottom: 0; }
+    .route li:last-child::before { display: none; }
+    .route li:last-child::after { border-radius: 1px; }
+    .route code { font-size: .75rem; color: var(--muted); line-height: 1.4; }
+    .route strong { overflow-wrap: anywhere; }
+    .empty { margin: 1rem; color: var(--muted); }
+    .embedded > header { display: none; }
+    .embedded main { padding: .8rem; }
+    .embedded h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .embedded #plan { margin-top: 0; }
+    @media (max-width: 710px) {
+      .workspace { grid-template-columns: minmax(0, 1fr); }
+      .rail { padding: .85rem; border-inline-start: 0; border-top: 1px solid var(--line); border-end-start-radius: 7px; }
+      .test-control select { flex: 1; }
+      .node text, .node.start text { font-size: 15px; }
+      .node:not(.affected):not(:focus):not(:hover) text { visibility: hidden; }
+    }
+  </style>
+</head>
+<body>
+  <header><strong>AGT</strong> <span>Impact explorer</span><code id="state"></code></header>
+  <main>
+    <h1>Impact map</h1>
+    <p class="caption" id="plan" role="status"></p>
+    <div class="layout">
+      <div class="canvas-head">
+        <div class="test-control"><label for="picker">Test</label> <select id="picker"></select></div>
+        <div class="zoom" role="group" aria-label="Map zoom">
+          <button type="button" id="zoom-out" aria-label="Zoom out" disabled><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8h10"/></svg></button>
+          <button type="button" id="zoom-fit" disabled>Fit</button>
+          <button type="button" id="zoom-in" aria-label="Zoom in" disabled><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8h10M8 3v10"/></svg></button>
+        </div>
+      </div>
+      <div class="workspace">
+        <section class="canvas" aria-labelledby="map-title">
+          <h2 id="map-title" class="sr-only">Dependency network</h2>
+          <div class="well" tabindex="0" aria-label="Scrollable dependency map" id="map"></div>
+          <div class="canvas-footer">
+            <div class="legend" aria-label="Map legend">
+              <span><i class="swatch live" aria-hidden="true"></i>Selected path</span>
+              <span><i class="swatch before" aria-hidden="true"></i>Before change</span>
+              <span><i class="swatch" aria-hidden="true"></i>Other branches</span>
+            </div>
+            <p class="caption" id="description" aria-live="polite"></p>
+          </div>
+        </section>
+        <aside class="rail" aria-labelledby="selection-title">
+          <h2 id="selection-title">Selected test</h2>
+          <code id="test-file"></code>
+          <div id="routes"></div>
+          <ul id="reason" hidden></ul>
+          <p class="caption" id="caution" hidden></p>
+        </aside>
+      </div>
+    </div>
+  </main>
+  <script type="application/json" id="impact-data"><!--AGT_IMPACT_DATA--></script>
+  <script>
+    function render(data) {
+    const byId = (id) => document.getElementById(id)
+    const picker = byId('picker')
+    const map = byId('map')
+    const svgNS = 'http://www.w3.org/2000/svg'
+    const ordinal = (file, project) => JSON.stringify([file, project])
+    const basename = (file) => file.split('/').at(-1)
+    const selected = new Set(data.selected.map((test) => ordinal(test.file, test.project)))
+    const direct = (item) => ordinal(item.file, item.project)
+    const planned = [...data.selected].sort((a, b) => Number(Boolean(b.paths.length)) - Number(Boolean(a.paths.length)))
+    const recorded = data.observed.filter(({ test, project }) => !selected.has(ordinal(test, project)))
+      .map(({ test, project }) => ({ file: test, project, paths: [], reasons: [] }))
+    const choices = [...planned, ...recorded]
+    const choiceIndex = new Map(choices.map((item, index) => [direct(item), index]))
+    const fileNames = new Map()
+    for (const { file } of choices) {
+      const name = basename(file)
+      fileNames.set(name, (fileNames.get(name) ?? 0) + 1)
+    }
+    const label = (item) => {
+      const name = basename(item.file)
+      const displayed = fileNames.get(name) > 1 ? item.file : name
+      return `${displayed}${item.project ? ` · ${item.project}` : ''}${item.suite === 'playwright' ? ' · Playwright' : ''}`
+    }
+    for (const [group, items, start] of [['Selected', planned, 0], ['Recorded', recorded, planned.length]]) {
+      if (!items.length) continue
+      const options = document.createElement('optgroup')
+      options.label = group
+      for (const [index, item] of items.entries()) {
+        options.append(new Option(label(item), String(start + index)))
+      }
+      picker.append(options)
+    }
+    byId('state').textContent = data.state
+    byId('plan').textContent = `${data.selectedCount ?? data.selected.length} selected · ${data.reused} reused · ${data.total} total · dry run`
+    if (data.cautions?.length || data.truncated) {
+      byId('caution').hidden = false
+      byId('caution').textContent = [
+        ...(data.cautions ?? []).map((item) => `${item.test}: ${item.reason}`),
+        ...(data.truncated ? ['This shared map was shortened to fit the report.'] : []),
+      ].join(' · ')
+    }
+    picker.disabled = choices.length === 0
+
+    function svg(tag, attrs, value) {
+      const el = document.createElementNS(svgNS, tag)
+      for (const [key, val] of Object.entries(attrs)) el.setAttribute(key, val)
+      if (value !== undefined) el.textContent = value
+      return el
+    }
+
+    const symbolId = (file, symbol) => JSON.stringify(['symbol', file, symbol ?? ''])
+    const pathRoot = ({ steps }) => symbolId(steps[0].file, steps[0].symbol)
+
+    function prepare(focus) {
+      const nodes = new Map()
+      const edges = new Map()
+      const files = new Set()
+      const paths = focus.paths.slice(0, 12)
+      const roots = new Set(paths.map(pathRoot))
+      const focusId = direct(focus)
+      const neighbors = planned.filter(test => test !== focus && test.project === focus.project)
+        .flatMap(test => test.paths.filter(path => roots.has(pathRoot(path))).map(path => ({ test, path })))
+      const routes = [...neighbors.slice(0, 24), ...paths.map(path => ({ test: focus, path }))]
+        .sort((a, b) => choiceIndex.get(direct(a.test)) - choiceIndex.get(direct(b.test)))
+
+      function put(id, file, symbol, kind, affected = false) {
+        const node = nodes.get(id)
+        if (!node) nodes.set(id, { id, file, symbol, kind, affected })
+        else node.affected ||= affected
+        return id
+      }
+
+      function edge(from, to, relation) {
+        const key = JSON.stringify([from, to])
+        const prior = edges.get(key)
+        if (from !== to && (!prior || relation === 'affected' || (relation === 'before' && prior.relation === 'related'))) {
+          edges.set(key, { from, to, relation })
+        }
+      }
+
+      for (const { test, path } of routes) {
+        const affected = test === focus
+        let last
+        for (const step of path.steps) {
+          const isTest = step.kind === 'test'
+          const id = put(isTest ? direct(test) : symbolId(step.file, step.symbol), step.file, step.symbol, step.kind, affected)
+          if (!isTest) files.add(step.file)
+          if (last) edge(last, id, affected ? (path.before ? 'before' : 'affected') : 'related')
+          last = id
+        }
+      }
+
+      const own = data.observed.find(entry => ordinal(entry.test, entry.project) === focusId)
+      if (!paths.length) put(focusId, focus.file, undefined, 'test', selected.has(focusId))
+      const context = paths.length
+        ? data.observed.filter(entry => entry.project === focus.project &&
+          !nodes.has(ordinal(entry.test, entry.project)) && entry.modules.some(module => files.has(module.file)))
+        : own ? [own] : []
+      for (const entry of context.slice(0, 12)) {
+        const test = put(ordinal(entry.test, entry.project), entry.test, undefined, 'test')
+        const modules = paths.length ? entry.modules.filter(module => files.has(module.file)) : entry.modules
+        const candidates = modules.flatMap(({ file, functions }) =>
+          (functions.length ? functions.slice(0, 4) : [undefined]).map(symbol => ({ file, symbol, id: symbolId(file, symbol) })),
+        )
+        const exact = candidates.find(({ id }) => nodes.has(id))
+        const dependencies = paths.length ? [exact ?? candidates[0]] : candidates.slice(0, 40)
+        for (const { id, file, symbol } of dependencies) {
+          put(id, file, symbol, 'observation')
+          edge(id, test, 'observed')
+        }
+      }
+      return { nodes, edges, roots: roots.size ? [...roots].sort() : [focusId], shown: paths.length }
+    }
+
+    function radialLayout(nodes, edges, roots) {
+      const children = new Map([...nodes.keys()].map(id => [id, []]))
+      const peers = new Map([...nodes.keys()].map(id => [id, []]))
+      for (const { from, to, relation } of edges.values()) {
+        if (relation !== 'observed') children.get(from).push(to)
+        peers.get(from).push(to)
+        peers.get(to).push(from)
+      }
+      const visited = new Set()
+      const trees = []
+      function grow(id, depth) {
+        visited.add(id)
+        const branches = []
+        for (const neighbor of [...children.get(id), ...peers.get(id)]) {
+          if (!visited.has(neighbor)) branches.push(grow(neighbor, depth + 1))
+        }
+        return { id, depth, branches, leaves: Math.max(1, branches.reduce((sum, branch) => sum + branch.leaves, 0)) }
+      }
+      for (const id of [...roots, ...nodes.keys()]) {
+        if (!visited.has(id)) trees.push(grow(id, 0))
+      }
+      // Disconnected observations occupy their own sectors without drawing a link to the change.
+      const total = trees.reduce((sum, tree) => sum + tree.leaves, 0)
+      const spacing = Math.max(83, Math.min(140, total * 3))
+      function position(tree, start, span, offset) {
+        const angle = start + span / 2
+        const radius = (tree.depth + offset) * spacing
+        const node = nodes.get(tree.id)
+        node.x = radius * Math.cos(angle)
+        node.y = radius * Math.sin(angle)
+        let next = start
+        for (const branch of tree.branches) {
+          const width = span * branch.leaves / tree.leaves
+          position(branch, next, width, offset)
+          next += width
+        }
+      }
+      let start = -Math.PI * 1.12
+      for (const tree of trees) {
+        const span = 2 * Math.PI * tree.leaves / total
+        position(tree, start, span, tree.id === roots[0] ? 0 : 1)
+        start += span
+      }
+    }
+
+    let zoom = 1
+    const zoomOut = byId('zoom-out')
+    const zoomFit = byId('zoom-fit')
+    const zoomIn = byId('zoom-in')
+    function applyZoom(value) {
+      const graph = map.querySelector('svg')
+      const centerX = map.scrollWidth ? (map.scrollLeft + map.clientWidth / 2) / map.scrollWidth : .5
+      const centerY = map.scrollHeight ? (map.scrollTop + map.clientHeight / 2) / map.scrollHeight : .5
+      zoom = value
+      zoomOut.disabled = !graph || zoom === 1
+      zoomFit.disabled = !graph || zoom === 1
+      zoomIn.disabled = !graph || zoom === 3
+      map.dataset.fit = String(zoom === 1)
+      if (graph) {
+        graph.style.width = `${zoom * 100}%`
+        map.scrollLeft = centerX * map.scrollWidth - map.clientWidth / 2
+        map.scrollTop = centerY * map.scrollHeight - map.clientHeight / 2
+      }
+    }
+    zoomOut.addEventListener('click', () => applyZoom(zoom - .5))
+    zoomFit.addEventListener('click', () => applyZoom(1))
+    zoomIn.addEventListener('click', () => applyZoom(zoom + .5))
+
+    const reasonLabels = new Map([
+      ['no-evidence', 'No previous result was available.'],
+      ['failed-last-run', 'The previous run failed.'],
+      ['unproven-last-run', 'The previous run did not record enough evidence.'],
+      ['environment-changed', 'The test environment or configuration changed.'],
+      ['env-changed', 'An environment variable read by the test changed.'],
+      ['opaque-tree-changed', 'The test launched a subprocess whose dependencies were not recorded.'],
+      ['test-changed', 'The test file changed.'],
+      ['read-changed', 'A file read by the test changed.'],
+      ['listing-changed', 'A directory read by the test changed.'],
+      ['module-removed', 'A module the test loaded was removed.'],
+      ['module-changed', 'A module the test loaded changed.'],
+      ['function-changed', 'A function executed by the test changed.'],
+      ['binding-used', 'The test uses a binding affected by the change.'],
+      ['load-probe', 'The test checks that a changed module still loads.'],
+      ['unobserved-suite', 'This suite requires a fresh run.'],
+    ])
+
+    function showSelection(focus) {
+      byId('test-file').textContent = focus ? focus.file : ''
+      const reasonList = byId('reason')
+      reasonList.replaceChildren()
+      for (const reason of new Set(focus?.reasons ?? [])) {
+        if (reason === 'dependency-path') continue
+        const row = document.createElement('li')
+        row.textContent = reasonLabels.get(reason) ?? reason
+        reasonList.append(row)
+      }
+      reasonList.hidden = !reasonList.childElementCount
+
+      const routes = byId('routes')
+      routes.replaceChildren()
+      for (const [index, { steps, before }] of (focus?.paths ?? []).slice(0, 12).entries()) {
+        const route = document.createElement('details')
+        route.className = 'route'
+        route.open = index === 0
+        const title = document.createElement('summary')
+        title.textContent = `${focus.paths.length === 1 ? 'Dependency path' : `Path ${index + 1}`}${before ? ' · before change' : ''}`
+        const list = document.createElement('ol')
+        for (const step of steps) {
+          const item = document.createElement('li')
+          const name = document.createElement('strong')
+          name.textContent = step.symbol ?? basename(step.file)
+          const file = document.createElement('code')
+          file.textContent = step.file
+          item.append(name, file)
+          list.append(item)
+        }
+        route.append(title, list)
+        routes.append(route)
+      }
+    }
+
+    function avoidOverlappingLabels(graph) {
+      const occupied = []
+      const prioritized = [...graph.querySelectorAll('.node.affected text'), ...graph.querySelectorAll('.node:not(.affected) text')]
+      for (const label of prioritized) {
+        const { x, y, width, height } = label.getBBox()
+        const { e, f } = label.parentNode.transform.baseVal.getItem(0).matrix
+        const box = { left: x + e - 2, right: x + e + width + 2, top: y + f - 2, bottom: y + f + height + 2 }
+        if (occupied.some(other => box.left < other.right && box.right > other.left &&
+          box.top < other.bottom && box.bottom > other.top)) {
+          label.classList.add('overlap')
+        } else {
+          occupied.push(box)
+        }
+      }
+    }
+
+    function draw(focus, refocus) {
+      map.replaceChildren()
+      showSelection(focus)
+      if (!focus) {
+        const empty = document.createElement('p')
+        empty.className = 'empty'
+        empty.textContent = 'No recorded evidence. Run agt check once to observe this suite.'
+        map.append(empty)
+        applyZoom(1)
+        return
+      }
+      const { nodes, edges, roots, shown } = prepare(focus)
+      radialLayout(nodes, edges, roots)
+      const positions = [...nodes.values()]
+      const left = Math.min(-230, ...positions.map(node => node.x - 106))
+      const right = Math.max(230, ...positions.map(node => node.x + 106))
+      const top = Math.min(-175, ...positions.map(node => node.y - 36))
+      const bottom = Math.max(175, ...positions.map(node => node.y + 44))
+      const width = right - left
+      const height = bottom - top
+      const graph = svg('svg', { width, height, viewBox: `${left} ${top} ${width} ${height}`, role: 'group', 'aria-label': `Dependencies for ${focus.file}` })
+      const highlighted = ({ relation }) => relation === 'before' || relation === 'affected'
+      const connections = [...edges.values()].sort((a, b) => Number(highlighted(a)) - Number(highlighted(b)))
+      for (const { from, to, relation } of connections) {
+        const a = nodes.get(from)
+        const b = nodes.get(to)
+        const classes = highlighted({ relation }) ? `edge affected ${relation}` : 'edge'
+        graph.append(svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: classes, 'data-relation': relation }))
+      }
+      const shorten = (value) => value.length > 24 ? `${value.slice(0, 23)}…` : value
+      let focusNode
+      for (const { id, file, symbol, x, y, kind, affected } of positions) {
+        const title = symbol === undefined ? file : `${file}#${symbol}`
+        const start = roots.includes(id) && kind !== 'test'
+        const isTest = kind === 'test'
+        const radius = start ? 14 : isTest ? 6 : 8
+        const group = svg('g', {
+          transform: `translate(${x} ${y})`,
+          class: `node${affected ? ' affected' : ''}${start ? ' start' : ''}`,
+          role: 'button', tabindex: 0, 'aria-label': title,
+          'data-affected': String(affected),
+        })
+        if (isTest && choiceIndex.has(id)) group.setAttribute('aria-pressed', String(id === direct(focus)))
+        group.append(
+          svg('title', {}, title),
+          svg('circle', { r: 19, class: 'target' }),
+        )
+        group.append(isTest
+          ? svg('rect', { x: -radius, y: -radius, width: radius * 2, height: radius * 2, rx: 1.5, class: 'mark' })
+          : svg('circle', { r: radius, class: 'mark' }))
+        group.append(svg('text', { y: radius + 16, 'text-anchor': 'middle' }, shorten(symbol ?? basename(file))))
+        const activate = () => {
+          if (isTest && direct(focus) !== id && choiceIndex.has(id)) {
+            picker.value = String(choiceIndex.get(id))
+            draw(choices[Number(picker.value)], id)
+            return
+          }
+          byId('description').textContent = `${title} · ${affected ? 'selected path' : 'context'} · ${isTest ? 'test' : kind}`
+        }
+        group.addEventListener('click', activate)
+        group.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            activate()
+          }
+        })
+        if (id === refocus) focusNode = group
+        graph.append(group)
+      }
+      map.append(graph)
+      avoidOverlappingLabels(graph)
+      applyZoom(zoom)
+      focusNode?.focus()
+      byId('description').textContent = shown
+        ? `${shown === 1 ? '1 path' : `${shown} paths`} highlighted${shown < focus.paths.length ? ` of ${focus.paths.length}` : ''}. Select a test square to follow its branch.`
+        : 'No resolved impact path for this test. The network shows up to 40 recorded file and function links.'
+    }
+    picker.addEventListener('change', () => draw(choices[Number(picker.value)]))
+    draw(choices[0])
+    }
+
+    if (window.parent !== window) {
+      document.body.classList.add('embedded')
+      const receive = (event) => {
+        if (event.source !== window.parent || event.data?.type !== 'agt:impact-map') return
+        window.removeEventListener('message', receive)
+        render(event.data.impact)
+      }
+      window.addEventListener('message', receive)
+    } else {
+      const payload = document.getElementById('impact-data').textContent.trim()
+      if (payload.startsWith('{')) {
+        render(JSON.parse(payload))
+      } else {
+        byId('plan').textContent = 'Open an impact map from a Team report.'
+        byId('picker').disabled = true
+      }
+    }
+  </script>
+</body>
+</html>

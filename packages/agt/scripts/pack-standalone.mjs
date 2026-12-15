@@ -1,0 +1,60 @@
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
+
+const require = createRequire(import.meta.url)
+const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
+const npm = process.env.npm_execpath
+const input = process.argv[2]
+if (!input || !npm || basename(npm) !== 'npm-cli.js') {
+  throw new Error('Run npm run pack:standalone -- <directory containing the workspace tarballs>')
+}
+
+const tarballs = resolve(input)
+const out = join(tarballs, 'standalone')
+const stage = mkdtempSync(join(tmpdir(), 'agt-pack-'))
+const pkg = join(stage, 'package')
+const manifestPath = join(pkg, 'package.json')
+const agt = readJson(new URL('../package.json', import.meta.url))
+const vitest = readJson(new URL('../../vitest/package.json', import.meta.url))
+const mocker = readJson(new URL('../../mocker/package.json', import.meta.url))
+
+try {
+  execFileSync('tar', ['-xf', join(tarballs, `agt-${agt.version}.tgz`), '-C', stage])
+  const manifest = readJson(manifestPath)
+  const bundles = [
+    { name: 'vitest', version: vitest.version, file: `vitest-${vitest.version}.tgz` },
+    {
+      name: '@vitest/mocker',
+      version: mocker.version,
+      file: `vitest-mocker-${mocker.version}.tgz`,
+    },
+  ]
+  for (const { name, file } of bundles) {
+    copyFileSync(join(tarballs, file), join(stage, file))
+    manifest.dependencies[name] = `file:../${file}`
+  }
+  manifest.dependencies['@playwright/test'] = readJson(
+    require.resolve('@playwright/test/package.json'),
+  ).version
+  manifest.bundleDependencies = bundles.map(({ name }) => name)
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
+  execFileSync(process.execPath, [npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund'], {
+    cwd: pkg,
+    stdio: 'inherit',
+  })
+
+  for (const { name, version } of bundles) {
+    manifest.dependencies[name] = version
+  }
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+  mkdirSync(out, { recursive: true })
+  execFileSync(process.execPath, [npm, 'pack', '--pack-destination', out], {
+    cwd: pkg,
+    stdio: 'inherit',
+  })
+} finally {
+  rmSync(stage, { recursive: true, force: true })
+}

@@ -10,11 +10,11 @@ function fakeTree(
   env: Record<string, string> = {},
 ): TreeView {
   return {
-    hash: path => (path in now ? `h:${now[path]}` : null),
-    listing: path => (path in now ? `l:${now[path]}` : null),
-    text: path => now[path] ?? null,
-    blob: hash => before[hash] ?? null,
-    env: name => env[name] ?? null,
+    hash: (path) => (path in now ? `h:${now[path]}` : null),
+    listing: (path) => (path in now ? `l:${now[path]}` : null),
+    text: (path) => now[path] ?? null,
+    blob: (hash) => before[hash] ?? null,
+    env: (name) => env[name] ?? null,
   }
 }
 
@@ -43,7 +43,54 @@ function evidence(modules: Evidence['modules'], extra: Partial<Evidence> = {}): 
 }
 
 const dependency = (text: string, executed: string[] = []) => ({ hash: `h:${text}`, executed })
-const blobs = (...texts: string[]) => Object.fromEntries(texts.map(text => [`h:${text}`, text]))
+const blobs = (...texts: string[]) => Object.fromEntries(texts.map((text) => [`h:${text}`, text]))
+
+describe('a private literal behind a registered callback', () => {
+  const before = 'const WIDTH = 1000\nexport function resize() { return WIDTH }'
+  const after = before.replace('1000', '900')
+  const registry = `
+    import { resize } from './image'
+    export function register(add: (callback: () => number) => void) { add(() => resize()) }
+  `
+  const assess = (previous: string, current: string, observedFunctions?: string[], executed: string[] = []) => {
+    const tree = fakeTree({ 'image.ts': current, 'registry.ts': registry }, blobs(previous))
+    const assessor = new Assessor(tree, 'env', 'st', ['image.ts', 'registry.ts'])
+    return assessor.assess(evidence({
+      'image.ts': { ...dependency(previous, executed), observedFunctions },
+      'registry.ts': dependency(registry, ['register']),
+    }))
+  }
+
+  test('reuses evidence for registration and explains an actual invocation', () => {
+    expect(assess(before, after, ['resize'])).toEqual([])
+    expect(assess(before, after, ['resize'], ['resize'])).toEqual([{
+      kind: 'dependency-path',
+      path: [
+        { file: 'image.ts', kind: 'change', symbol: 'WIDTH' },
+        { file: 'image.ts', kind: 'execution', symbol: 'resize' },
+        { file: 't.test.ts', kind: 'test' },
+      ],
+    }])
+  })
+
+  test('keeps the conservative route when coverage lacks the function', () => {
+    for (const observed of [undefined, []]) {
+      expect(assess(before, after, observed)).toMatchObject([{ kind: 'dependency-path' }])
+    }
+  })
+
+  test('keeps checking when the scope or evaluation of the literal can change', () => {
+    for (const source of [
+      `export ${before}`,
+      `${before}\nexport { WIDTH }`,
+      `${before}\nexport const layout = { width: WIDTH }`,
+      `${before}\nexport function read() { return eval('WIDTH') }`,
+      `${before}\nexport const callback = () => WIDTH`,
+    ]) {
+      expect(assess(source, source.replace('1000', '900'), ['resize'])).not.toEqual([])
+    }
+  })
+})
 
 describe('a function change', () => {
   const before = 'export function a() { return 1 }\nexport function b() { return 2 }'
@@ -75,8 +122,10 @@ describe('a function change', () => {
 })
 
 describe('a data change in a hub module', () => {
-  const before = 'export const KEYS = ["a"]\nexport function keys() { return KEYS }\nexport function other() { return 1 }'
-  const after = 'export const KEYS = ["a", "b"]\nexport function keys() { return KEYS }\nexport function other() { return 1 }'
+  const before =
+    'export const KEYS = ["a"]\nexport function keys() { return KEYS }\nexport function other() { return 1 }'
+  const after =
+    'export const KEYS = ["a", "b"]\nexport function keys() { return KEYS }\nexport function other() { return 1 }'
 
   test('owes only tests that executed something reading it', () => {
     const tree = fakeTree({ 'hub.ts': after }, blobs(before))
@@ -88,21 +137,121 @@ describe('a data change in a hub module', () => {
   })
 
   test('follows the binding into another module, through an alias', () => {
-    const importer = 'import { KEYS as K } from "./hub"\nexport function read() { return K }\nexport function idle() {}'
+    const importer =
+      'import { KEYS as K } from "./hub"\nexport function read() { return K }\nexport function idle() {}'
     const barrelFree = fakeTree({ 'hub.ts': after, 'use.ts': importer }, blobs(before))
     const assessor = new Assessor(barrelFree, 'env', 'st', ['hub.ts', 'use.ts'])
     const modules = (executed: string[]) => ({
       'hub.ts': dependency(before),
       'use.ts': { hash: `h:${importer}`, executed },
     })
-    expect(assessor.assess(evidence(modules(['read'])))).toEqual([
-      { kind: 'binding-used', file: 'hub.ts', name: 'read', usedIn: 'use.ts' },
+    expect(assessor.assess(evidence(modules(['read'])))).toMatchObject([
+      {
+        kind: 'dependency-path',
+        path: [
+          { file: 'hub.ts', symbol: 'KEYS' },
+          { file: 'use.ts', symbol: 'K' },
+          { file: 'use.ts', symbol: 'read' },
+          { file: 't.test.ts', kind: 'test' },
+        ],
+      },
     ])
     expect(assessor.assess(evidence(modules(['idle'])))).toEqual([])
+  })
+
+  test('tracks computed namespace access through a barrel without owing the neighboring function', () => {
+    const originBefore = 'export const RATE = 1'
+    const originAfter = 'export const RATE = 2'
+    const barrel = 'export * as pricing from "./rates"'
+    const consumer = `
+      import { pricing as table } from "./index"
+      export function quote(key: string) { return table[key] }
+      export function unrelated() { return 7 }
+    `
+    const tree = fakeTree(
+      { 'rates.ts': originAfter, 'index.ts': barrel, 'quote.ts': consumer },
+      blobs(originBefore),
+    )
+    const assessor = new Assessor(tree, 'env', 'st', ['rates.ts', 'index.ts', 'quote.ts'])
+    const evidenceFor = (executed: string) =>
+      evidence(
+        {
+          'rates.ts': dependency(originBefore),
+          'index.ts': dependency(barrel),
+          'quote.ts': dependency(consumer, [executed]),
+        },
+        { test: `${executed}.test.ts` },
+      )
+    expect(assessor.assess(evidenceFor('quote'))).toMatchObject([
+      {
+        kind: 'dependency-path',
+        path: [
+          { file: 'rates.ts', symbol: 'RATE' },
+          { file: 'index.ts', symbol: 'pricing' },
+          { file: 'quote.ts', symbol: 'table' },
+          { file: 'quote.ts', symbol: 'quote' },
+          { file: 'quote.test.ts', kind: 'test' },
+        ],
+      },
+    ])
+    expect(assessor.assess(evidenceFor('unrelated'))).toEqual([])
+  })
+
+  test('uses previous source to explain removal even when a barrel was rewired', () => {
+    const source = 'export const RATE = 1'
+    const priorBarrel = 'export * as pricing from "./rates"'
+    const currentBarrel = 'export * as pricing from "./replacement"'
+    const consumer = 'import { pricing as table } from "./index"\nexport function quote(key: string) { return table[key] }'
+    const tree = fakeTree(
+      { 'index.ts': currentBarrel, 'quote.ts': consumer, 'replacement.ts': source },
+      blobs(source, priorBarrel, consumer),
+    )
+    const assessor = new Assessor(tree, 'env', 'st', ['rates.ts', 'index.ts', 'quote.ts'])
+    const result = assessor.assess(evidence({
+      'rates.ts': dependency(source),
+      'index.ts': dependency(priorBarrel),
+      'quote.ts': dependency(consumer, ['quote']),
+    }))
+    expect(result).toEqual(expect.arrayContaining([
+      { kind: 'module-removed', file: 'rates.ts' },
+      expect.objectContaining({ kind: 'dependency-path', snapshot: 'before', path: [
+        { file: 'rates.ts', symbol: 'RATE', kind: 'change' },
+        { file: 'index.ts', symbol: 'pricing', kind: 'export' },
+        { file: 'quote.ts', symbol: 'table', kind: 'import' },
+        { file: 'quote.ts', symbol: 'quote', kind: 'execution' },
+        { file: 't.test.ts', kind: 'test' },
+      ] }),
+    ]))
+  })
+
+  test('selects a consumer of a removed namespace export through the previous graph', () => {
+    const previous = 'export const RATE = 1\nexport const OTHER = 0'
+    const current = 'export const OTHER = 0'
+    const consumer = 'import * as table from "./rates"\nexport function quote(key: string) { return table[key] }'
+    const tree = fakeTree({ 'rates.ts': current, 'quote.ts': consumer }, blobs(previous, consumer))
+    const assessor = new Assessor(tree, 'env', 'st', ['rates.ts', 'quote.ts'])
+    expect(assessor.assess(evidence({
+      'rates.ts': dependency(previous),
+      'quote.ts': dependency(consumer, ['quote']),
+    }))).toMatchObject([{ kind: 'dependency-path', snapshot: 'before' }])
   })
 })
 
 describe('code that runs at load', () => {
+  test('owes tests that load a class whose base class changed', () => {
+    const before = `
+      class Standard { total() { return 1 } }
+      class Discounted { total() { return 2 } }
+      export class Checkout extends Standard {}
+    `
+    const after = before.replace('extends Standard', 'extends Discounted')
+    const tree = fakeTree({ 'checkout.ts': after }, blobs(before))
+    const assessor = new Assessor(tree, 'env', 'st', ['checkout.ts'])
+    expect(
+      assessor.assess(evidence({ 'checkout.ts': dependency(before, ['total']) })),
+    ).toMatchObject([{ kind: 'module-changed', file: 'checkout.ts' }])
+  })
+
   test('a changed statement owes every test that loads the module', () => {
     const before = 'export function a() {}\nsetup(1)'
     const after = 'export function a() {}\nsetup(2)'
@@ -114,8 +263,10 @@ describe('code that runs at load', () => {
   })
 
   test('a changed computed value keeps selection narrow but owes one load probe', () => {
-    const before = 'export const LIMIT = compute(1)\nexport function a() { return LIMIT }\nexport function b() {}'
-    const after = 'export const LIMIT = compute(2)\nexport function a() { return LIMIT }\nexport function b() {}'
+    const before =
+      'export const LIMIT = compute(1)\nexport function a() { return LIMIT }\nexport function b() {}'
+    const after =
+      'export const LIMIT = compute(2)\nexport function a() { return LIMIT }\nexport function b() {}'
     const tree = fakeTree({ 'm.ts': after }, blobs(before))
     const assessor = new Assessor(tree, 'env', 'st', ['m.ts'])
     const slow = evidence({ 'm.ts': dependency(before, ['b']) }, { id: 'slow', durationMs: 90 })
@@ -179,7 +330,9 @@ describe('what cannot be reasoned about stays conservative', () => {
 
   test('a failed test stays owed even when nothing changed', () => {
     const record = evidence({}, { outcome: 'failed' })
-    expect(new Assessor(fakeTree({}), 'env', 'st', []).assess(record)).toEqual([{ kind: 'failed-last-run' }])
+    expect(new Assessor(fakeTree({}), 'env', 'st', []).assess(record)).toEqual([
+      { kind: 'failed-last-run' },
+    ])
   })
 
   test('an environment variable a test read is compared by hash', () => {
@@ -191,8 +344,11 @@ describe('what cannot be reasoned about stays conservative', () => {
   })
 
   test('files read and directories listed are compared by content', () => {
-    const tree = fakeTree({ 'a.json': 'new', 'dir': 'new' })
-    const record = evidence({}, { reads: { 'a.json': 'h:old', 'gone.txt': null }, lists: { dir: 'l:old' } })
+    const tree = fakeTree({ 'a.json': 'new', dir: 'new' })
+    const record = evidence(
+      {},
+      { reads: { 'a.json': 'h:old', 'gone.txt': null }, lists: { dir: 'l:old' } },
+    )
     expect(new Assessor(tree, 'env', 'st', []).assess(record)).toEqual([
       { kind: 'read-changed', file: 'a.json' },
       { kind: 'listing-changed', dir: 'dir' },
