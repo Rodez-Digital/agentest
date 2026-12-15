@@ -106,9 +106,15 @@ function wrapWorker(target: Record<string, any>, sink: () => Sink): void {
 }
 
 let clockRead = false
+/** Where repository code read the clock (`path:line`), so the readers can be pinned at their source. */
+let clockSites = new Set<string>()
+let clockCaptures = 0
+/** Stack captures per test file; enough to find the call sites, cheap even when a loop reads the clock. */
+const CLOCK_CAPTURES = 200
+const CLOCK_SITES = 20
 
 /** `file:///x/y.ts:1:2`, `/x/y.ts:1:2` or `C:\x\y.ts:1:2` at the end of a stack frame. */
-const FRAME_PATH = /\(?((?:file:\/\/)?[^\s()]+?):\d+:\d+\)?$/
+const FRAME_PATH = /\(?((?:file:\/\/)?[^\s()]+?):(\d+):\d+\)?$/
 
 /**
  * The wall clock is an input like a file: a test that compares against "now" can pass today and fail
@@ -116,22 +122,26 @@ const FRAME_PATH = /\(?((?:file:\/\/)?[^\s()]+?):\d+:\d+\)?$/
  * internally does not make every test that uses it a clock reader.
  */
 function noteClockRead(wrapper: Function): void {
-  if (clockRead) {
+  if (clockCaptures >= CLOCK_CAPTURES || clockSites.size >= CLOCK_SITES) {
     return
   }
+  clockCaptures++
   // The stack starts at whoever called `Date`: the wrapper's own frames are left out.
   const holder: { stack?: string } = {}
   Error.captureStackTrace(holder, wrapper)
   for (const line of (holder.stack ?? '').split('\n').slice(1)) {
-    const raw = FRAME_PATH.exec(line.trim())?.[1]
+    const match = FRAME_PATH.exec(line.trim())
+    const raw = match?.[1]
     if (!raw || raw.startsWith('node:')) {
       continue
     }
     const path = normalizePath(raw.startsWith('file:') ? new URL(raw) : raw)
     // The caller decides: repository code counts; a library or the runner itself (fake timers read the
     // real clock when they install) does not.
-    clockRead =
-      path !== null && !path.includes('/vitest/dist/') && !path.includes('/packages/vitest/')
+    if (path !== null && !path.includes('/vitest/dist/') && !path.includes('/packages/vitest/')) {
+      clockRead = true
+      clockSites.add(`${path}:${match[2]}`)
+    }
     return
   }
 }
@@ -336,10 +346,13 @@ export async function startObserver(config: SerializedConfig): Promise<Observer 
         env: Object.fromEntries(envReads),
         processes: [...processes],
         clock: clockRead,
+        clockSites: [...clockSites],
         assertions,
         isolated: config.isolate,
       }
       clockRead = false
+      clockSites = new Set()
+      clockCaptures = 0
       reads = new Set()
       lists = new Set()
       writes = new Set()

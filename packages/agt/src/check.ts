@@ -234,7 +234,13 @@ function buildEvidence(input: {
       lists,
       modules,
       env,
-      ...(observation.clock && { clock: utcDay(input.startedAt) }),
+      ...(observation.clock && {
+        clock: utcDay(input.startedAt),
+        clockSites: (observation.clockSites ?? []).map((site) => {
+          const at = site.lastIndexOf(':')
+          return `${toRelative(root, site.slice(0, at)) ?? site.slice(0, at)}${site.slice(at)}`
+        }),
+      }),
       assertions: observation.assertions,
       baseline: nextBaseline(input.previous?.baseline, observation.assertions),
       snapshots: nextSnapshots(input.previous?.snapshots, reads),

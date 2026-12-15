@@ -597,7 +597,26 @@ test('only repository code reading the real clock makes a proof expire with its 
       "vi.useFakeTimers(); vi.setSystemTime(new Date('2020-01-01')); expect(new Date().getFullYear()).toBe(2020); vi.useRealTimers()",
     )
     spec('fixed', "expect(new Date('2020-01-01').getUTCFullYear()).toBe(2020)")
-    expect(agtIn(project, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 5 } })
+    mkdirSync(join(project, 'src'))
+    writeFileSync(
+      join(project, 'src/time.ts'),
+      'type Stamp = { at: Date }\ninterface Clock { now(): Stamp }\nexport const stamp = (): Stamp => ({ at: new Date() })\n',
+    )
+    for (const name of ['helper-one', 'helper-two']) {
+      spec(name, 'expect(stamp().at).toBeInstanceOf(Date)', "import { stamp } from './src/time.ts'")
+    }
+    expect(agtIn(project, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 7 } })
+    const report = spawnSync(process.execPath, [bin, 'clock', '--json'], {
+      cwd: project,
+      encoding: 'utf8',
+    })
+    expect(report.status).toBe(0)
+    expect(JSON.parse(report.stdout)).toMatchObject({
+      testFiles: 7,
+      readers: 4,
+      unattributed: 0,
+      sites: expect.arrayContaining([{ site: 'src/time.ts:3', testFiles: 2 }]),
+    })
     const store = join(project, '.git', 'agt', 'evidence')
     const clocks = Object.fromEntries(
       readdirSync(store).map((file) => {
@@ -612,6 +631,8 @@ test('only repository code reading the real clock makes a proof expire with its 
       'library.test.mjs': null,
       'fake.test.mjs': null,
       'fixed.test.mjs': null,
+      'helper-one.test.mjs': today,
+      'helper-two.test.mjs': today,
     })
   } finally {
     rmSync(project, { recursive: true, force: true })

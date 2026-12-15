@@ -31,6 +31,8 @@ export interface Evidence {
   env: Record<string, string | null>
   /** UTC day (YYYY-MM-DD) of a run in which repository code read the wall clock; the proof expires with it. */
   clock?: string
+  /** Where repository code read the clock, as `path:line` (capped). */
+  clockSites?: string[]
   assertions: Record<string, number>
   /**
    * The strongest each test has been: rises by itself, falls only through `agt accept`. A rerun

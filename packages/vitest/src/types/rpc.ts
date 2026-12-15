@@ -36,6 +36,8 @@ export interface TestModuleObservation {
   processes: string[]
   /** Repository code read the real wall clock (`Date.now()`, `new Date()`, `Date()`). */
   clock?: boolean
+  /** Where repository code read it, as `absolute/path:line`; capped, so not every site. */
+  clockSites?: string[]
   /** `expect` calls of the last attempt of each test that finished without throwing, by full name. */
   assertions: Record<string, number>
   /** False when modules were shared with other files, so loads by earlier files are not in `functions`. */

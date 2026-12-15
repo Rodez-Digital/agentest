@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { accept, check } from './check.ts'
+import { clockReport, formatClockReport } from './clock.ts'
 import { loadConfig } from './config.ts'
 import { writeGithubSummary } from './github.ts'
 import { runHook } from './hooks.ts'
@@ -28,6 +29,9 @@ const USAGE = `agt: what does this tree still owe?
       Records that the reported weakenings were intended.
   agt init [--directory <dir>] [--claude-code] [--codex] [--mcp]
       Connects agents to agt. --directory is where the Vitest config lives, if not the repository root.
+  agt clock [--json]
+      Lists where repository code reads the wall clock. Those tests are re-proven every day; pinning
+      the clock at these sources (vi.setSystemTime, an injected now()) makes them deterministic.
   agt gc
       Removes stored content no evidence refers to.
   agt install-browsers [chromium ...]
@@ -192,6 +196,11 @@ export async function main(argv: string[]): Promise<number> {
             ? `wrote ${written.join(', ')}`
             : 'nothing to do: pass --claude-code, --codex or --mcp',
         )
+        return 0
+      }
+      case 'clock': {
+        const report = clockReport(new Ledger(openRepository(cwd).store).readAll())
+        console.log(flags.json ? JSON.stringify(report) : formatClockReport(report))
         return 0
       }
       case 'gc': {
