@@ -1,10 +1,18 @@
 {
-  "name": "agt",
+  "name": "@agentest/agt",
   "type": "module",
   "version": "0.0.0",
   "private": true,
   "description": "An AI-native test framework: what does this tree still owe, and what proves the rest?",
   "license": "MIT",
+  "homepage": "https://agentest.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rodez-Digital/agentest.git",
+    "directory": "packages/agt"
+  },
+  "bugs": "https://github.com/Rodez-Digital/agentest/issues",
+  "keywords": ["testing", "vitest", "ai-agents", "test-impact-analysis", "ci"],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -40,6 +48,10 @@
     "bench": "node benchmarks/run.mjs",
     "build": "tsc -p tsconfig.json",
     "pack:standalone": "node scripts/pack-standalone.mjs"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "dependencies": {
     "@playwright/test": "catalog:",

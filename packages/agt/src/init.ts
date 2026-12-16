@@ -70,9 +70,13 @@ export function init(options: InitOptions): string[] {
   const { root } = openRepository(options.cwd)
   const written: string[] = []
   const prefix = options.directory ? `${options.directory}/` : ''
-  const bin = `${prefix}node_modules/agt/bin/agt.mjs`
-  if (!existsSync(join(root, bin))) {
-    throw new Error(`${bin} not found: install agt in ${options.directory ?? 'the project'} first`)
+  // The published package, or an install aliased as `agt` (`"agt": "npm:@agentest/agt"`, a tarball).
+  const candidates = [`${prefix}node_modules/@agentest/agt/bin/agt.mjs`, `${prefix}node_modules/agt/bin/agt.mjs`]
+  const bin = candidates.find((path) => existsSync(join(root, path)))
+  if (!bin) {
+    throw new Error(
+      `${candidates[0]} not found: install @agentest/agt in ${options.directory ?? 'the project'} first`,
+    )
   }
 
   if (options.directory) {

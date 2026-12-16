@@ -20,6 +20,17 @@ FAIL src/cart/discount.ts:18
 The evidence format and the rules that decide when a test is owed are specified in
 [docs/evidence-spec.md](docs/evidence-spec.md).
 
+## Install
+
+```sh
+npm install --save-dev @agentest/agt
+npx agt check
+```
+
+The package bundles the Vitest fork and its mocker, so it does not touch the `vitest` your project may
+already have. The registry build of `vitest@5.1.0` lacks the observer `agt` needs. Node `^22.12`, `^24` or
+`>=26`.
+
 ## Install from a local build
 
 From the fork checkout, using the pnpm version pinned in the root `package.json`:
@@ -27,19 +38,21 @@ From the fork checkout, using the pnpm version pinned in the root `package.json`
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
-pnpm --filter agt --filter vitest --filter @vitest/mocker pack --pack-destination /path/to/tarballs
+for package in packages/agt packages/vitest packages/mocker; do
+  (cd "$package" && pnpm pack --pack-destination /path/to/tarballs)
+done
 npm --prefix packages/agt run pack:standalone -- /path/to/tarballs
 ```
 
 In the consuming Git repository, install the standalone tarball:
 
 ```sh
-npm install --save-dev /path/to/tarballs/standalone/agt-0.0.0.tgz
+npm install --save-dev /path/to/tarballs/standalone/agentest-agt-0.0.0.tgz
 npm exec --no -- agt check
 ```
 
-The standalone package includes the Vitest fork and its mocker. The intermediate workspace tarballs are
-inputs to the packaging step. The registry build of `vitest@5.1.0` lacks the observer required by `agt`.
+The intermediate workspace tarballs are inputs to the packaging step; only the standalone one is installed
+or published.
 
 ## Running unit and browser suites together
 
@@ -54,8 +67,9 @@ and E2E specs are collected once each. `directory` sets the working directory fo
 `"suites": ["playwright"]` for a browser-only project. `--project` selects **Vitest** projects; use Playwright's
 config to choose which browser projects run.
 
-New tests can import `test` and `expect` from `agt/unit` or `agt/browser`; use `agt/unit/config` for
-Vitest's `defineConfig` and `agt/browser` for Playwright's. Playwright Test is a dependency of `agt`.
+New tests can import `test` and `expect` from `@agentest/agt/unit` or `@agentest/agt/browser`; use
+`@agentest/agt/unit/config` for Vitest's `defineConfig` and `@agentest/agt/browser` for Playwright's.
+Playwright Test is a dependency of `@agentest/agt`.
 Install the browser binary on demand with `agt install-browsers chromium`.
 
 `agt check --dry` lists the pending files for both engines without running them. Vitest can reuse recorded
@@ -79,7 +93,7 @@ After building the fork, run from the workspace root:
 ```sh
 npm --prefix packages/agt run bench -- --size 24 --samples 3 --output /path/to/agt-benchmark.json
 npm --prefix packages/agt run bench -- --size 24 --browser --keep-fixture
-npm --prefix packages/agt run bench -- --tarball /path/to/standalone/agt-0.0.0.tgz --browser
+npm --prefix packages/agt run bench -- --tarball /path/to/standalone/agentest-agt-0.0.0.tgz --browser
 ```
 
 Each sample creates a disposable Git project. It compares `agt check` with full Vitest and, with

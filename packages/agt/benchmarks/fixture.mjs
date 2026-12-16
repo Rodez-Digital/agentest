@@ -24,7 +24,7 @@ export function partSource(value) {
 export function partTest(index, withAssertions = true) {
   const shared = index % 4 === 1
   return `
-import { expect, test } from 'agt/unit'
+import { expect, test } from '@agentest/agt/unit'
 import { read } from '../src/part-${index}.mjs'
 ${shared ? "import { readFileSync } from 'node:fs'" : ''}
 
@@ -63,7 +63,8 @@ export function createFixture(root, { size, browser, agtPackage }) {
     }
   } else {
     mkdirSync(join(root, 'node_modules'))
-    symlinkSync(packageDir, join(root, 'node_modules/agt'), 'junction')
+    mkdirSync(join(root, 'node_modules/@agentest'), { recursive: true })
+    symlinkSync(packageDir, join(root, 'node_modules/@agentest/agt'), 'junction')
   }
 
   write(
@@ -75,7 +76,7 @@ export function createFixture(root, { size, browser, agtPackage }) {
     root,
     'vitest.config.mjs',
     `
-import { defineConfig } from 'agt/unit/config'
+import { defineConfig } from '@agentest/agt/unit/config'
 export default defineConfig({ test: { include: ['unit/**/*.test.mjs'], maxWorkers: 1 } })
 `,
   )
@@ -91,7 +92,7 @@ export default defineConfig({ test: { include: ['unit/**/*.test.mjs'], maxWorker
     `
 import { existsSync, writeFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { expect, test } from 'agt/unit'
+import { expect, test } from '@agentest/agt/unit'
 import { read } from '../src/barrier.mjs'
 
 test('checks a value while edits may be in flight', async () => {
@@ -115,7 +116,7 @@ test('checks a value while edits may be in flight', async () => {
       root,
       'playwright.config.mjs',
       `
-import { defineConfig } from 'agt/browser'
+import { defineConfig } from '@agentest/agt/browser'
 export default defineConfig({ testDir: 'browser', workers: 1, use: { browserName: 'chromium', trace: 'retain-on-failure' } })
 `,
     )
@@ -126,7 +127,7 @@ export default defineConfig({ testDir: 'browser', workers: 1, use: { browserName
       `
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { expect, test } from 'agt/browser'
+import { expect, test } from '@agentest/agt/browser'
 
 test('loads the application page', async ({ page }) => {
   const html = await readFile(new URL('./index.html', import.meta.url))

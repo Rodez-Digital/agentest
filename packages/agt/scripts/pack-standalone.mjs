@@ -22,7 +22,9 @@ const vitest = readJson(new URL('../../vitest/package.json', import.meta.url))
 const mocker = readJson(new URL('../../mocker/package.json', import.meta.url))
 
 try {
-  execFileSync('tar', ['-xf', join(tarballs, `agt-${agt.version}.tgz`), '-C', stage])
+  // pnpm names a scoped package's tarball without the @ and with the slash as a dash.
+  const tarball = `${agt.name.replace(/^@/, '').replace('/', '-')}-${agt.version}.tgz`
+  execFileSync('tar', ['-xf', join(tarballs, tarball), '-C', stage])
   const manifest = readJson(manifestPath)
   const bundles = [
     { name: 'vitest', version: vitest.version, file: `vitest-${vitest.version}.tgz` },
@@ -40,6 +42,8 @@ try {
     require.resolve('@playwright/test/package.json'),
   ).version
   manifest.bundleDependencies = bundles.map(({ name }) => name)
+  // The workspace package stays private so only this bundled build can be published.
+  delete manifest.private
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
   execFileSync(process.execPath, [npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund'], {
     cwd: pkg,
