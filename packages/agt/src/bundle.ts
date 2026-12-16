@@ -14,6 +14,29 @@ interface Bundle {
   records: Evidence[]
   /** Previous module sources by hash, so the importer can explain and judge changes. */
   blobs: Record<string, string>
+  /**
+   * Per project, the files global setup evaluated (an environment input). A ledger that has never run
+   * a global setup cannot compute the environment these proofs were recorded in without them.
+   */
+  globalSetupInputs?: Record<string, string[]>
+}
+
+/** Project name to relative file paths, nothing else. */
+function setupInputs(value: unknown): Record<string, string[]> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return
+  }
+  const out: Record<string, string[]> = {}
+  for (const [project, files] of Object.entries(value)) {
+    if (
+      !Array.isArray(files) ||
+      !files.every((file) => typeof file === 'string' && file.length > 0 && file.length <= 500)
+    ) {
+      return
+    }
+    out[project] = files
+  }
+  return out
 }
 
 /**
@@ -52,6 +75,7 @@ export function packBundle(cwd: string, producer = hostname()): { bytes: Buffer;
     createdAt: new Date().toISOString(),
     records,
     blobs,
+    globalSetupInputs: ledger.readGlobalSetupInputs(),
   }
   return { bytes: gzipSync(JSON.stringify(bundle)), records: records.length }
 }
@@ -113,6 +137,13 @@ export function importBundleBytes(
     if (sha1(text) === hash) {
       ledger.storeBlob(hash, text)
     }
+  }
+  // Adopted only by a ledger that has none. A list that omits a file only makes the environment match
+  // until this ledger's first run observes the real global setup and records it, after which proofs
+  // keyed by the wrong environment stop holding; it can delay that, never make a proof hold for good.
+  const inputs = setupInputs(bundle.globalSetupInputs)
+  if (inputs && Object.keys(ledger.readGlobalSetupInputs()).length === 0) {
+    ledger.writeGlobalSetupInputs(inputs)
   }
   let records = 0
   for (const record of bundle.records) {

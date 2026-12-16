@@ -711,6 +711,37 @@ test('imported proofs are audited by a re-run sample, and one refuted proof revo
   }
 })
 
+test('a bundle carries the global setup inputs, so a fresh ledger computes the proofs environment', () => {
+  const fill = (project: string) => {
+    writeFileSync(join(project, 'vitest.config.mjs'), "export default { test: { globalSetup: ['./setup.mjs'] } }\n")
+    writeFileSync(join(project, 'seed.mjs'), 'export const seed = 1\n')
+    writeFileSync(join(project, 'setup.mjs'), "import { seed } from './seed.mjs'\nexport default function () { return () => seed }\n")
+    writeFileSync(join(project, 'value.mjs'), 'export function value() { return 1 }\n')
+    for (const name of ['t1', 't2', 't3', 't4']) {
+      writeFileSync(
+        join(project, `${name}.test.mjs`),
+        `import { expect, test } from 'vitest'\nimport { value } from './value.mjs'\ntest('${name}', () => expect(value()).toBe(1))`,
+      )
+    }
+  }
+  const producer = vitestProject()
+  const consumer = vitestProject()
+  try {
+    fill(producer)
+    expect(agtIn(producer, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 4 } })
+    const bundle = join(producer, 'proofs.agtev')
+    spawnSync(process.execPath, [bin, 'evidence', 'export', '--output', bundle], { cwd: producer })
+    fill(consumer)
+    spawnSync(process.execPath, [bin, 'evidence', 'import', bundle], { cwd: consumer })
+    // Without the producer's global setup inputs every proof was environment-changed: 4 ran, 0 reused.
+    expect(agtIn(consumer, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 3, reused: 1 } })
+  } finally {
+    for (const project of [producer, consumer]) {
+      rmSync(project, { recursive: true, force: true })
+    }
+  }
+})
+
 test('a revoked bundle takes its producer down: sibling bundles are revoked and new ones arrive revoked', () => {
   const fill = (project: string, names: string[]) => {
     writeFileSync(join(project, 'value.mjs'), 'export function value() { return 1 }\n')
