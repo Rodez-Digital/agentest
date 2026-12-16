@@ -76,4 +76,9 @@ jobs:
           npm --version
           version="$(node -p "require('./packages/agt/package.json').version")"
           case "$version" in *-*) tag=next ;; *) tag=latest ;; esac
-          npm stage publish "$RUNNER_TEMP"/agt-pack/standalone/rodez-digital-agt-*.tgz --access public --tag "$tag"
+          # npm rejects provenance from a private source repository; it is generated once the repo is public.
+          private="$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)"
+          npm stage publish "$RUNNER_TEMP"/agt-pack/standalone/rodez-digital-agt-*.tgz --access public --tag "$tag" \
+            --provenance="$([ "$private" = true ] && echo false || echo true)"
+        env:
+          GH_TOKEN: ${{ github.token }}
