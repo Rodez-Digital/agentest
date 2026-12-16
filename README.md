@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@rodez-digital/agt"><img alt="npm" src="https://img.shields.io/npm/v/@rodez-digital/agt/next?label=%40rodez-digital%2Fagt&color=0d3b2a&labelColor=184633"></a>
+  <a href="https://www.npmjs.com/package/@rodez-digital/agt"><img alt="npm" src="https://img.shields.io/npm/v/@rodez-digital/agt?label=%40rodez-digital%2Fagt&color=0d3b2a&labelColor=184633"></a>
   <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-0d3b2a?labelColor=184633"></a>
   <a href="packages/agt/package.json"><img alt="Node ^22.12, ^24 or >=26" src="https://img.shields.io/badge/node-%5E22.12%20%7C%20%5E24%20%7C%20%E2%89%A526-0d3b2a?labelColor=184633"></a>
   <a href="https://github.com/vitest-dev/vitest"><img alt="Built on Vitest 5.1" src="https://img.shields.io/badge/built%20on-Vitest%205.1-0d3b2a?labelColor=184633"></a>
@@ -39,16 +39,12 @@ Your tests stay as they are: `agt` runs your existing Vitest suite, and your Pla
   </picture>
 </p>
 
-> [!NOTE]
-> **Preview.** AgenTest is not released yet. Until `0.1.0` is out, install the `next` tag as shown below;
-> the package's `latest` tag is an earlier name reservation.
-
 ## Quick start
 
 In a Git repository with Vitest tests:
 
 ```sh
-npm install --save-dev @rodez-digital/agt@next
+npm install --save-dev @rodez-digital/agt
 npx agt check          # the first run proves every test file
 ```
 
