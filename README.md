@@ -1,112 +1,50 @@
-<p align="center">
-  <br>
-  <br>
-  <a href="https://vitest.dev" target="_blank" rel="noopener noreferrer">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://vitest.dev/vitest-light.svg">
-      <source media="(prefers-color-scheme: light)" srcset="https://vitest.dev/vitest-dark.svg">
-      <img alt="Vitest logo" src="https://vitest.dev/vitest-dark.svg" height="60">
-    </picture>
-  </a>
-  <br>
-  <br>
-  <br>
-</p>
+# AgenTest
 
-<h1 align="center">
-Vitest
-</h1>
-<p align="center">
-Next generation testing framework powered by Vite.
-<p>
-<p align="center">
-  <a href="https://npmx.dev/package/vitest"><img src="https://img.shields.io/npm/v/vitest?color=729B1B&label=" alt="current vitest version badge"></a>
-<p>
+**Tests that prove bytes, not commits.** `agt` is a test runner for teams that ship with AI coding agents.
+While each test file runs, it records what that file depended on: the functions it executed, the files it
+read, the environment it saw. A change then reruns only the tests whose recorded inputs changed, and reuses
+the proof of the rest.
 
-<p align="center">
-<a href="https://chat.vitest.dev"><b>Get involved!</b></a>
-</p>
-<p align="center">
- <a href="https://vitest.dev">Documentation</a> | <a href="https://vitest.dev/guide/">Getting Started</a> | <a href="https://vitest.dev/guide/#examples">Examples</a> | <a href="https://vitest.dev/guide/why">Why Vitest?</a>
-</p>
-<p align="center">
-<a href="https://cn.vitest.dev">中文文档</a>
-</p>
-
-<h4 align="center">
-
-</h4>
-<br>
-<br>
-
-## Features
-
-- [Vite](https://vitejs.dev/)'s config, transformers, resolvers, and plugins. Use the same setup from your app!
-- [Jest Snapshot](https://jestjs.io/docs/snapshot-testing)
-- [Chai](https://www.chaijs.com/) built-in for assertions, with [Jest expect](https://jestjs.io/docs/expect) compatible APIs
-- [Smart & instant watch mode](https://vitest.dev/guide/features.html#watch-mode), like HMR for tests!
-- [Native code coverage](https://vitest.dev/guide/features.html#coverage) via [`v8`](https://v8.dev/blog/javascript-code-coverage) or [`istanbul`](https://istanbul.js.org/).
-- Jest-compatible mocking, stubbing, and spies.
-- [JSDOM](https://github.com/jsdom/jsdom) and [happy-dom](https://github.com/capricorn86/happy-dom) for DOM and browser API mocking
-- [Browser Mode](https://vitest.dev/guide/browser/) for running component tests in the browser
-- Components testing ([Vue](https://github.com/vitest-tests/browser-examples/tree/main/examples/vue), [React](https://github.com/vitest-tests/browser-examples/tree/main/examples/react), [Svelte](https://github.com/vitest-tests/browser-examples/tree/main/examples/svelte), [Lit](./examples/lit), [Marko](https://github.com/marko-js/examples/tree/master/examples/library-ts))
-- Benchmarking support with [Tinybench](https://github.com/tinylibs/tinybench)
-- [Projects](https://vitest.dev/guide/projects) support
-- [expect-type](https://github.com/mmkal/expect-type) for type-level testing
-- ESM first, top level await
-- Out-of-box TypeScript / JSX support
-- Filtering, timeouts, concurrent for suite and tests
-- Sharding support
-- Reporting Uncaught Errors
-- Run your tests in the browser natively
-
-> Vitest requires Vite >=v6.4.0 and Node >=v22.12.0
-
-```ts
-import { assert, describe, expect, it } from 'vitest'
-
-describe('suite name', () => {
-  it('foo', () => {
-    expect(1 + 1).toEqual(2)
-    expect(true).to.be.true
-  })
-
-  it('bar', () => {
-    assert.equal(Math.sqrt(4), 2)
-  })
-
-  it('snapshot', () => {
-    expect({ foo: 'bar' }).toMatchSnapshot()
-  })
-})
+```sh
+npm install --save-dev @rodez-digital/agt
+npx agt check
 ```
 
-```bash
-$ npx vitest
+```text
+PROVEN st_9c2e41: 48 ran, 850 still proven, 898 total, 21.0s
 ```
 
-## Sponsors
+- **Documentation:** [agentest.dev/docs](https://agentest.dev/docs/)
+- **The `agt` package:** [packages/agt](packages/agt)
+- **How proof works, specified:** [packages/agt/docs/evidence-spec.md](packages/agt/docs/evidence-spec.md)
+- **AgenTest Team** (shared proofs from CI, the register of checks; paid): [agentest.dev](https://agentest.dev/)
 
-<p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/sheremet-va/static/vitest/sponsors.svg">
-    <img src='https://cdn.jsdelivr.net/gh/sheremet-va/static/vitest/sponsors.svg' alt="vitest's sponsors"/>
-  </a>
-</p>
+## What this repository is
 
-## Credits
+A fork of [Vitest](https://github.com/vitest-dev/vitest) 5.1. The fork adds an observer to the runner, and
+`packages/agt` builds the `agt` command line on top of it. The published package bundles the fork, so it
+does not replace the `vitest` your project may already depend on.
 
-Thanks to:
+Most of the tree is Vitest as upstream ships it. Changes made for AgenTest live in `packages/agt`, in
+`packages/vitest` (the observer) and in `packages/mocker`. Bugs in Vitest itself belong
+[upstream](https://github.com/vitest-dev/vitest/issues); bugs in `agt` belong
+[here](https://github.com/Rodez-Digital/agentest/issues).
 
-- [The Jest team and community](https://jestjs.io/) for creating a delightful testing API
-- [@lukeed](https://github.com/lukeed) for the work on [uvu](https://github.com/lukeed/uvu) where we are inspired a lot from.
-- [@pi0](https://github.com/pi0) for the idea and implementation of using Vite to transform and bundle the server code.
-- [The Vite team](https://github.com/vitejs/vite) for brainstorming the initial idea.
-- [@patak-dev](https://github.com/patak-dev) for the awesome package name!
+## Developing
 
-## Contribution
+Node 22.12 or later and pnpm:
 
-See [Contributing Guide](https://github.com/vitest-dev/vitest/blob/main/CONTRIBUTING.md).
+```sh
+pnpm install
+pnpm build
+cd packages/agt
+node ../vitest/vitest.mjs run          # agt unit tests
+cd e2e && node ../../vitest/vitest.mjs run --config vitest.config.ts   # agt end-to-end tests
+```
 
-## License
+Releases are published to npm by `.github/workflows/agt-release.yml` when a maintainer pushes an
+`agt-v<version>` tag; each version is staged and approved with two-factor authentication.
 
-[MIT](./LICENSE) License © 2021-Present VoidZero Inc. and Vitest contributors
+## Licence
+
+MIT, as Vitest. See [LICENSE](LICENSE). AgenTest is a product of Rodez Digital LLC.
