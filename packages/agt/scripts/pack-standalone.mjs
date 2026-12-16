@@ -42,6 +42,12 @@ try {
     require.resolve('@playwright/test/package.json'),
   ).version
   manifest.bundleDependencies = bundles.map(({ name }) => name)
+  // The bundled Vitest imports `vite`. As a plain dependency pinned to the workspace version, npm nests it
+  // under this package whenever the project has another vite, inside the bundled area, and leaves it empty:
+  // nothing can import vite and agt cannot run. As a peer it always sits beside the project's own, using
+  // the project's vite when it is in range and installing one otherwise.
+  delete manifest.dependencies.vite
+  manifest.peerDependencies = { ...manifest.peerDependencies, vite: vitest.peerDependencies.vite }
   // The workspace package stays private so only this bundled build can be published.
   delete manifest.private
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))

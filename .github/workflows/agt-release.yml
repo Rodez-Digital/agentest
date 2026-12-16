@@ -67,6 +67,19 @@ jobs:
           npm install --save-dev --no-audit --no-fund "$RUNNER_TEMP"/agt-pack/standalone/rodez-digital-agt-*.tgz
           git add -A && git commit -qm smoke
           npx --no agt check
+      # Most projects already have their own vite (through vitest or a framework), often another version.
+      # 0.1.0 broke there under npm: the bundled Vitest could not import vite.
+      - name: Smoke-test the package in a project that already has vite
+        run: |
+          project="$RUNNER_TEMP/smoke-vite"
+          mkdir -p "$project" && cd "$project"
+          git init -q && git config user.email ci@agentest.invalid && git config user.name ci
+          printf '{"name":"smoke-vite","type":"module","private":true}\n' > package.json
+          printf 'node_modules/\n' > .gitignore
+          printf "import { expect, test } from 'vitest'\ntest('adds', () => expect(1 + 1).toBe(2))\n" > add.test.mjs
+          npm install --save-dev --no-audit --no-fund vite@7 vitest@5.1.2 "$RUNNER_TEMP"/agt-pack/standalone/rodez-digital-agt-*.tgz
+          git add -A && git commit -qm smoke
+          npx --no agt check
       # Staged, not published: the trusted publisher may only stage, and a maintainer approves each
       # version with 2FA on npmjs.com (or `npm stage approve`) before anyone can install it.
       - name: Stage the release on npm
