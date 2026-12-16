@@ -2,6 +2,8 @@ name: agt release
 
 # Publishes @rodez-digital/agt (the standalone package, with the Vitest fork bundled) when an `agt-v<version>`
 # tag is pushed; the version must match packages/agt/package.json. A manual run builds and packs only.
+# A prerelease version (0.0.1-next.0, 0.2.0-rc.1) is published under the `next` dist-tag, anything else under
+# `latest`. npm adds provenance by itself under trusted publishing once the repository is public.
 on:
   push:
     tags: ['agt-v*']
@@ -67,4 +69,7 @@ jobs:
           npx --no agt check
       - name: Publish to npm
         if: github.event_name == 'push'
-        run: npm publish "$RUNNER_TEMP"/agt-pack/standalone/rodez-digital-agt-*.tgz --provenance --access public
+        run: |
+          version="$(node -p "require('./packages/agt/package.json').version")"
+          case "$version" in *-*) tag=next ;; *) tag=latest ;; esac
+          npm publish "$RUNNER_TEMP"/agt-pack/standalone/rodez-digital-agt-*.tgz --access public --tag "$tag"
