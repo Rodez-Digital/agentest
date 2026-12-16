@@ -1,7 +1,7 @@
 {
   "name": "@rodez-digital/agt",
   "type": "module",
-  "version": "0.0.1-next.0",
+  "version": "0.0.1-next.1",
   "private": true,
   "description": "An AI-native test framework: what does this tree still owe, and what proves the rest?",
   "license": "MIT",
