@@ -183,7 +183,7 @@ function makeRunner(
   root,
   { cwd = root, suites = browser ? ['vitest', 'playwright'] : ['vitest'], projects = [] } = {},
 ) {
-  const bin = join(cwd, 'node_modules/@agentest/agt/bin/agt.mjs')
+  const bin = join(cwd, 'node_modules/@rodez-digital/agt/bin/agt.mjs')
   const require = createRequire(realpathSync(bin))
   const fullVitest = async () => {
     const vitest = join(dirname(require.resolve('vitest/package.json')), 'vitest.mjs')

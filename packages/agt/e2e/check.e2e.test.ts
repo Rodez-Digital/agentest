@@ -344,8 +344,8 @@ test('one check runs the configured unit and browser suites', () => {
   try {
     execFileSync('git', ['init', '-q', project])
     mkdirSync(join(project, 'node_modules'))
-    mkdirSync(join(project, 'node_modules/@agentest'), { recursive: true })
-    symlinkSync(resolve(here, '..'), join(project, 'node_modules/@agentest/agt'), 'junction')
+    mkdirSync(join(project, 'node_modules/@rodez-digital'), { recursive: true })
+    symlinkSync(resolve(here, '..'), join(project, 'node_modules/@rodez-digital/agt'), 'junction')
     writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
     writeFileSync(join(project, 'agt.config.json'), '{"suites":["vitest","playwright"]}')
     writeFileSync(
@@ -355,14 +355,14 @@ test('one check runs the configured unit and browser suites', () => {
     writeFileSync(
       join(project, 'unit.test.mjs'),
       `
-      import { expect, test } from '@agentest/agt/unit'
+      import { expect, test } from '@rodez-digital/agt/unit'
       test('unit', () => expect(2 + 2).toBe(4))
     `,
     )
     writeFileSync(
       join(project, 'playwright.config.mjs'),
       `
-      import { defineConfig } from '@agentest/agt/browser'
+      import { defineConfig } from '@rodez-digital/agt/browser'
       export default defineConfig({ testMatch: '**/browser.spec.mjs', workers: 1 })
     `,
     )
@@ -370,7 +370,7 @@ test('one check runs the configured unit and browser suites', () => {
       writeFileSync(
         join(project, 'browser.spec.mjs'),
         `
-      import { expect, test } from '@agentest/agt/browser'
+      import { expect, test } from '@rodez-digital/agt/browser'
       test('browser', async ({ page }) => {
         await page.setContent('<h1>AgentTest</h1>')
         await expect(page.getByRole('heading')).toHaveText('${expected}', { timeout: 500 })
@@ -431,8 +431,8 @@ function browserOnlyProject(): string {
   const project = mkdtempSync(join(here, '.repo-'))
   execFileSync('git', ['init', '-q', project])
   mkdirSync(join(project, 'node_modules'))
-  mkdirSync(join(project, 'node_modules/@agentest'), { recursive: true })
-    symlinkSync(resolve(here, '..'), join(project, 'node_modules/@agentest/agt'), 'junction')
+  mkdirSync(join(project, 'node_modules/@rodez-digital'), { recursive: true })
+    symlinkSync(resolve(here, '..'), join(project, 'node_modules/@rodez-digital/agt'), 'junction')
   writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
   writeFileSync(join(project, 'agt.config.json'), '{"suites":["playwright"]}')
   return project
@@ -444,14 +444,14 @@ test('skipped, fixme and declared failures do not keep a browser suite unproven'
     writeFileSync(
       join(project, 'playwright.config.mjs'),
       `
-      import { defineConfig } from '@agentest/agt/browser'
+      import { defineConfig } from '@rodez-digital/agt/browser'
       export default defineConfig({ testMatch: '**/*.spec.mjs', workers: 1 })
     `,
     )
     writeFileSync(
       join(project, 'states.spec.mjs'),
       `
-      import { expect, test } from '@agentest/agt/browser'
+      import { expect, test } from '@rodez-digital/agt/browser'
       test('passes', () => expect(1).toBe(1))
       test.skip('skipped', () => {})
       test.fixme('fixme', () => {})
@@ -492,7 +492,7 @@ test('a browser suite that reused a server agt did not start proves nothing', as
     writeFileSync(
       join(project, 'playwright.config.mjs'),
       `
-      import { defineConfig } from '@agentest/agt/browser'
+      import { defineConfig } from '@rodez-digital/agt/browser'
       export default defineConfig({
         testMatch: '**/*.spec.mjs',
         workers: 1,
@@ -503,7 +503,7 @@ test('a browser suite that reused a server agt did not start proves nothing', as
     writeFileSync(
       join(project, 'server.spec.mjs'),
       `
-      import { expect, test } from '@agentest/agt/browser'
+      import { expect, test } from '@rodez-digital/agt/browser'
       test('server answers', async ({ request }) => {
         expect((await request.get('${url}')).ok()).toBe(true)
       })
@@ -1303,12 +1303,12 @@ test('init replaces AgentTest and keeps everything else', () => {
 })
 
 test('init points the hooks at the published package when it is installed under its scope', () => {
-  mkdirSync(join(repo, 'node_modules/@agentest/agt/bin'), { recursive: true })
-  writeFileSync(join(repo, 'node_modules/@agentest/agt/bin/agt.mjs'), '')
+  mkdirSync(join(repo, 'node_modules/@rodez-digital/agt/bin'), { recursive: true })
+  writeFileSync(join(repo, 'node_modules/@rodez-digital/agt/bin/agt.mjs'), '')
   const run = spawnSync(process.execPath, [bin, 'init', '--claude-code'], { cwd: repo, encoding: 'utf8' })
   expect(run.status).toBe(0)
   const settings = JSON.parse(readFileSync(join(repo, '.claude/settings.json'), 'utf8'))
-  expect(JSON.stringify(settings.hooks.Stop)).toContain('node_modules/@agentest/agt/bin/agt.mjs')
+  expect(JSON.stringify(settings.hooks.Stop)).toContain('node_modules/@rodez-digital/agt/bin/agt.mjs')
   rmSync(join(repo, '.claude'), { recursive: true })
   rmSync(join(repo, 'node_modules'), { recursive: true })
 })

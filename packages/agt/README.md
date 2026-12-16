@@ -23,7 +23,7 @@ The evidence format and the rules that decide when a test is owed are specified 
 ## Install
 
 ```sh
-npm install --save-dev @agentest/agt
+npm install --save-dev @rodez-digital/agt
 npx agt check
 ```
 
@@ -47,7 +47,7 @@ npm --prefix packages/agt run pack:standalone -- /path/to/tarballs
 In the consuming Git repository, install the standalone tarball:
 
 ```sh
-npm install --save-dev /path/to/tarballs/standalone/agentest-agt-0.0.0.tgz
+npm install --save-dev /path/to/tarballs/standalone/rodez-digital-agt-0.0.0.tgz
 npm exec --no -- agt check
 ```
 
@@ -67,9 +67,9 @@ and E2E specs are collected once each. `directory` sets the working directory fo
 `"suites": ["playwright"]` for a browser-only project. `--project` selects **Vitest** projects; use Playwright's
 config to choose which browser projects run.
 
-New tests can import `test` and `expect` from `@agentest/agt/unit` or `@agentest/agt/browser`; use
-`@agentest/agt/unit/config` for Vitest's `defineConfig` and `@agentest/agt/browser` for Playwright's.
-Playwright Test is a dependency of `@agentest/agt`.
+New tests can import `test` and `expect` from `@rodez-digital/agt/unit` or `@rodez-digital/agt/browser`; use
+`@rodez-digital/agt/unit/config` for Vitest's `defineConfig` and `@rodez-digital/agt/browser` for Playwright's.
+Playwright Test is a dependency of `@rodez-digital/agt`.
 Install the browser binary on demand with `agt install-browsers chromium`.
 
 `agt check --dry` lists the pending files for both engines without running them. Vitest can reuse recorded
@@ -93,7 +93,7 @@ After building the fork, run from the workspace root:
 ```sh
 npm --prefix packages/agt run bench -- --size 24 --samples 3 --output /path/to/agt-benchmark.json
 npm --prefix packages/agt run bench -- --size 24 --browser --keep-fixture
-npm --prefix packages/agt run bench -- --tarball /path/to/standalone/agentest-agt-0.0.0.tgz --browser
+npm --prefix packages/agt run bench -- --tarball /path/to/standalone/rodez-digital-agt-0.0.0.tgz --browser
 ```
 
 Each sample creates a disposable Git project. It compares `agt check` with full Vitest and, with

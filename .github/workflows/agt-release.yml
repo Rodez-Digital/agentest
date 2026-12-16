@@ -1,6 +1,6 @@
 name: agt release
 
-# Publishes @agentest/agt (the standalone package, with the Vitest fork bundled) when an `agt-v<version>`
+# Publishes @rodez-digital/agt (the standalone package, with the Vitest fork bundled) when an `agt-v<version>`
 # tag is pushed; the version must match packages/agt/package.json. A manual run builds and packs only.
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   release:
-    name: Build, pack and publish @agentest/agt
+    name: Build, pack and publish @rodez-digital/agt
     runs-on: ubuntu-latest
     # Add required reviewers to this environment in the repository settings to gate every publish.
     environment: npm
@@ -61,10 +61,10 @@ jobs:
           git init -q && git config user.email ci@agentest.invalid && git config user.name ci
           printf '{"name":"smoke","type":"module","private":true}\n' > package.json
           printf 'node_modules/\n' > .gitignore
-          printf "import { expect, test } from '@agentest/agt/unit'\ntest('adds', () => expect(1 + 1).toBe(2))\n" > add.test.mjs
-          npm install --save-dev --no-audit --no-fund "$RUNNER_TEMP"/agt-pack/standalone/agentest-agt-*.tgz
+          printf "import { expect, test } from '@rodez-digital/agt/unit'\ntest('adds', () => expect(1 + 1).toBe(2))\n" > add.test.mjs
+          npm install --save-dev --no-audit --no-fund "$RUNNER_TEMP"/agt-pack/standalone/rodez-digital-agt-*.tgz
           git add -A && git commit -qm smoke
           npx --no agt check
       - name: Publish to npm
         if: github.event_name == 'push'
-        run: npm publish "$RUNNER_TEMP"/agt-pack/standalone/agentest-agt-*.tgz --provenance --access public
+        run: npm publish "$RUNNER_TEMP"/agt-pack/standalone/rodez-digital-agt-*.tgz --provenance --access public
