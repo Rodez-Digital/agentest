@@ -23,9 +23,12 @@ The evidence format and the rules that decide when a test is owed are specified 
 ## Install
 
 ```sh
-npm install --save-dev @rodez-digital/agt
+npm install --save-dev @rodez-digital/agt@next
 npx agt check
 ```
+
+AgenTest is in preview: until `0.1.0` is published, install the `next` tag. The package's `latest` tag is
+an earlier name reservation.
 
 The package bundles the Vitest fork and its mocker, so it does not touch the `vitest` your project may
 already have. The registry build of `vitest@5.1.0` lacks the observer `agt` needs. Node `^22.12`, `^24` or
