@@ -189,17 +189,26 @@ from **audit**, not from the producer.
   them, at least one. The bundle's `audit.sampled` and `audit.checks` accumulate, and a refutation
   at any time revokes it. An interrupted run leaves an audited bundle as it was.
 - **Producer reputation.** A revocation revokes every other bundle with the same producer, and a
-  bundle imported later from that producer arrives revoked, with none of its proofs stored. The
-  producer is a label, not a credential, so this holds against a faulty producer, not a lying one,
-  until bundles carry a signed producer envelope.
+  bundle imported later from that producer arrives revoked, with none of its proofs stored. For a
+  bundle imported from a file the producer is a label, so this holds against a faulty producer, not
+  a lying one; for a bundle pulled through Team it is the verified workflow (below).
 - **Guarantee.** A producer that falsified a fraction f of the proofs a check reuses is caught by the
   first audit with probability 1 - (1 - f)^k, for k sampled proofs, and by the n-th check that reuses
   the bundle with probability 1 - (1 - f)^(k + k'(n - 1)), for k' rolling samples per check. Measured
   on an 898-file suite (ADR 0018): at f = 10% the first audit revoked the bundle; at f = 1% it
   accepted 4 of 5 forged bundles, which is why the audit rolls.
 
-Planned: SHA-256 and a record digest, and a signed producer envelope (runner identity, workflow
-attestation such as GitHub OIDC claims) so that reputation binds to a verified producer.
+- **Through Team.** `agt check --share --share-proofs` publishes the ledger's passing proofs after a
+  proven fresh run. The workflow declares the bundle (commit, SHA-256, exact size) with its GitHub OIDC
+  token; Team accepts it only from the repository's configured workflow on its publishing branch, for
+  the commit the token names, records the verified `workflow_ref` as the producer and returns a
+  short-lived upload URL. `agt evidence pull` fetches the newest uploaded bundle with the read token,
+  refuses bytes whose size or SHA-256 differ from the declaration, and imports it with the producer
+  `github:<workflow_ref>`, ignoring the label inside the bundle. Reputation therefore binds to a
+  workflow Team verified, not to a name anyone can write.
+
+Planned: a record digest inside the bundle, and verifying the producer offline (a signature carried
+by the bundle itself) so trust does not depend on reaching Team.
 
 Until a bundle is audited, a shared report read through Team stays informational: reading one never
 makes a local tree proven.

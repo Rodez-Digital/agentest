@@ -11,16 +11,18 @@ import { init } from './init.ts'
 import { Ledger, openRepository } from './ledger.ts'
 import { runMcpServer } from './mcp.ts'
 import { installBrowsers } from './playwright.ts'
-import { prepareShare, sharedChecks } from './team.ts'
+import { prepareShare, publishProofs, pullProofs, sharedChecks } from './team.ts'
 import { describeSuspect, exitCode, formatVerdict } from './verdict.ts'
 
 const USAGE = `agt: what does this tree still owe?
 
-  agt check [--json] [--all] [--dry] [--project <name>] [--share [--share-impact]] [--github-summary]
+  agt check [--json] [--all] [--dry] [--project <name>] [--share [--share-impact] [--share-proofs]] [--github-summary]
       Runs the tests whose evidence no longer holds for these bytes, and reuses the proof of the rest.
       --dry reports what is owed and why, and runs nothing. --all ignores evidence.
       --share runs the configured suites fresh and publishes their result for a clean commit.
       --share-impact attaches the impact plan and recorded graph to a managed Team report (requires --share).
+      --share-proofs also publishes the passing proofs to Team as a bundle signed by the workflow
+      (GitHub OIDC), when the shared check is proven (requires --share).
       --github-summary appends the suite results to the GitHub Actions job summary.
   agt shared [--commit <sha>]
       Reads recorded Team checks for this commit. Does not verify the local tree.
@@ -35,6 +37,9 @@ const USAGE = `agt: what does this tree still owe?
   agt evidence import <file>
       Adds a bundle's proofs. They are claims: agt check re-runs a sample of the ones it reuses, and
       one refuted proof revokes the whole bundle.
+  agt evidence pull
+      Imports the newest proof bundle CI published to Team (AGT_TEAM_URL, AGT_TEAM_READ_TOKEN). Its
+      proofs are attributed to the workflow Team verified and audited like any imported bundle.
   agt clock [--json]
       Lists where repository code reads the wall clock. Those tests are re-proven every day; pinning
       the clock at these sources (vi.setSystemTime, an injected now()) makes them deterministic.
@@ -65,6 +70,7 @@ export async function main(argv: string[]): Promise<number> {
       dry: { type: 'boolean', default: false },
       share: { type: 'boolean', default: false },
       'share-impact': { type: 'boolean', default: false },
+      'share-proofs': { type: 'boolean', default: false },
       'github-summary': { type: 'boolean', default: false },
       commit: { type: 'string' },
       output: { type: 'string' },
@@ -83,8 +89,8 @@ export async function main(argv: string[]): Promise<number> {
   try {
     switch (command) {
       case 'check': {
-        if (flags['share-impact'] && !flags.share) {
-          console.error('agt check --share-impact requires --share')
+        if ((flags['share-impact'] || flags['share-proofs']) && !flags.share) {
+          console.error('agt check --share-impact and --share-proofs require --share')
           return 64
         }
         if (flags.share && (flags.dry || flags.project)) {
@@ -140,6 +146,17 @@ export async function main(argv: string[]): Promise<number> {
           } catch (error) {
             console.error(`agt could not share this check: ${(error as Error).message}`)
             outputFailed = true
+          }
+          // Only a proven fresh run is worth reusing elsewhere; the report above is shared either way.
+          if (flags['share-proofs'] && !outputFailed && verdict.verdict === 'proven') {
+            try {
+              const shared = await publishProofs(cwd)
+              console.error(`agt shared ${shared.records} proofs (${(shared.size / 1024 / 1024).toFixed(1)} MB, bundle ${shared.id})`)
+            } catch (error) {
+              console.error(`agt could not share the proofs: ${(error as Error).message}`)
+              // A Team without proof bundles enabled is not a failed run; anything else is.
+              outputFailed ||= (error as { status?: number }).status !== 404
+            }
           }
         }
         return code || (outputFailed ? 70 : 0)
@@ -226,7 +243,16 @@ export async function main(argv: string[]): Promise<number> {
           )
           return 0
         }
-        console.error('usage: agt evidence export --output <file> | agt evidence import <file>')
+        if (action === 'pull') {
+          const result = await pullProofs(cwd)
+          console.log(
+            flags.json
+              ? JSON.stringify(result)
+              : `imported ${result.records} proofs from ${result.producer} (commit ${result.commit.slice(0, 10)}, bundle ${result.bundle.slice(0, 12)}, ${result.status})`
+          )
+          return 0
+        }
+        console.error('usage: agt evidence export --output <file> | agt evidence import <file> | agt evidence pull')
         return 64
       }
       case 'clock': {

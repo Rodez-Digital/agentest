@@ -25,6 +25,13 @@ export function exportBundle(
   output: string,
   producer = hostname(),
 ): { records: number } {
+  const { bytes, records } = packBundle(cwd, producer)
+  writeFileSync(output, bytes)
+  return { records }
+}
+
+/** The gzip bytes of a bundle of this ledger's passing proofs. */
+export function packBundle(cwd: string, producer = hostname()): { bytes: Buffer; records: number } {
   const ledger = new Ledger(openRepository(cwd).store)
   const records = [...ledger.readAll(), ...ledger.allAlternates()]
     .filter((record) => record.outcome === 'passed' && !record.pending && !record.origin)
@@ -46,8 +53,7 @@ export function exportBundle(
     records,
     blobs,
   }
-  writeFileSync(output, gzipSync(JSON.stringify(bundle)))
-  return { records: records.length }
+  return { bytes: gzipSync(JSON.stringify(bundle)), records: records.length }
 }
 
 /**
@@ -58,10 +64,22 @@ export function importBundle(
   cwd: string,
   file: string,
 ): { bundle: string; records: number; status: string } {
-  const raw = gunzipSync(readFileSync(file))
+  return importBundleBytes(cwd, readFileSync(file), { name: file })
+}
+
+/**
+ * `producer`, when given, replaces the label the bundle carries: a bundle fetched from Team is
+ * attributed to the workflow identity Team verified, never to what the bundle says about itself.
+ */
+export function importBundleBytes(
+  cwd: string,
+  gzip: Buffer,
+  options: { name?: string; producer?: string } = {},
+): { bundle: string; records: number; status: string } {
+  const raw = gunzipSync(gzip)
   const bundle = JSON.parse(raw.toString('utf8')) as Bundle
   if (bundle?.format !== FORMAT || bundle.version !== 1 || !Array.isArray(bundle.records)) {
-    throw new Error(`${file} is not an agt evidence bundle`)
+    throw new Error(`${options.name ?? 'the download'} is not an agt evidence bundle`)
   }
   const id = sha1(raw)
   const ledger = new Ledger(openRepository(cwd).store)
@@ -69,7 +87,7 @@ export function importBundle(
   if (known) {
     return { bundle: id, records: known.records, status: known.status }
   }
-  const producer = String(bundle.producer ?? 'unknown').slice(0, 120)
+  const producer = String(options.producer ?? bundle.producer ?? 'unknown').slice(0, 240)
   // A producer that had a bundle revoked here is not trusted again: its new bundles arrive revoked.
   const distrusted = ledger.allBundles().find(
     (state) => state.producer === producer && state.status === 'revoked',

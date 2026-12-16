@@ -775,6 +775,126 @@ test('a revoked bundle takes its producer down: sibling bundles are revoked and 
   }
 })
 
+test('CI shares its proofs through Team; a pull imports them as the verified workflow and checks the bytes', async () => {
+  const { createServer } = await import('node:http')
+  const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+  const workflow = 'Example/Repo/.github/workflows/agt.yml@refs/heads/main'
+  let declared: { commit: string; sha256: string; size: number; records: number } | undefined
+  let stored: Buffer | undefined
+  let served: Buffer | undefined
+  const checks: unknown[] = []
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk as Buffer)
+    const body = Buffer.concat(chunks)
+    const auth = request.headers.authorization
+    const json = (status: number, data: unknown) => {
+      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(data))
+    }
+    if (request.url === '/v1/checks' && auth === 'Bearer write-token') return json(201, checks.push(JSON.parse(String(body))))
+    if (request.url === '/v1/bundles' && auth === 'Bearer write-token') {
+      declared = JSON.parse(String(body))
+      return json(201, { id: 'run-1', upload: { url: `${base}upload`, headers: { 'content-type': 'application/gzip' } } })
+    }
+    if (request.url === '/upload' && request.method === 'PUT') {
+      stored = body
+      return json(200, {})
+    }
+    if (request.url === '/v1/bundles/latest' && auth === 'Bearer read-token') {
+      return json(200, {
+        id: 'run-1',
+        ...declared,
+        producer: workflow,
+        createdAt: '2026-12-16T10:00:00.000Z',
+        download: `${base}download`,
+      })
+    }
+    if (request.url === '/download') return response.writeHead(200).end(served)
+    json(404, { error: 'not found' })
+  })
+  server.listen(0, '127.0.0.1')
+  await new Promise((done) => server.once('listening', done))
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/`
+  const run = (cwd: string, args: string[], env: Record<string, string>) =>
+    new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
+      const child = spawn(process.execPath, [bin, ...args], { cwd, env: { ...process.env, ...env } })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (data) => (stdout += data))
+      child.stderr.on('data', (data) => (stderr += data))
+      child.on('close', (status) => done({ status, stdout, stderr }))
+    })
+  const fill = (project: string) => {
+    writeFileSync(join(project, 'value.mjs'), 'export function value() { return 1 }\n')
+    for (const name of ['t1', 't2', 't3']) {
+      writeFileSync(
+        join(project, `${name}.test.mjs`),
+        `import { expect, test } from 'vitest'\nimport { value } from './value.mjs'\ntest('${name}', () => expect(value()).toBe(1))`,
+      )
+    }
+  }
+  const producer = vitestProject()
+  const consumer = vitestProject()
+  try {
+    fill(producer)
+    for (const args of [
+      ['config', 'user.email', 'agt@test.invalid'],
+      ['config', 'user.name', 'agt'],
+      ['config', 'commit.gpgsign', 'false'],
+      ['add', '.'],
+      ['commit', '-qm', 'fixture'],
+    ]) {
+      execFileSync('git', ['-C', producer, ...args], { stdio: 'ignore' })
+    }
+    const shared = await run(producer, ['check', '--share', '--share-proofs', '--json'], {
+      AGT_TEAM_URL: base,
+      AGT_TEAM_WRITE_TOKEN: 'write-token',
+      AGT_TEAM_REPOSITORY: 'Example/Repo',
+    })
+    expect(shared.stderr).toContain('agt shared 3 proofs')
+    expect(shared.status).toBe(0)
+    expect(checks).toHaveLength(1)
+    // The declaration and the upload describe the same bytes.
+    expect(declared).toMatchObject({ records: 3, size: stored!.length, sha256: sha256(stored!) })
+
+    fill(consumer)
+    served = stored
+    const pulled = await run(consumer, ['evidence', 'pull', '--json'], {
+      AGT_TEAM_URL: base,
+      AGT_TEAM_READ_TOKEN: 'read-token',
+    })
+    expect(pulled.status).toBe(0)
+    // Attributed to the workflow Team verified, not to the label the bundle carries.
+    const imported = JSON.parse(pulled.stdout)
+    expect(imported).toMatchObject({ records: 3, status: 'unaudited' })
+    const state = JSON.parse(
+      readFileSync(join(consumer, '.git', 'agt', 'bundles', `${imported.bundle}.json`), 'utf8'),
+    )
+    expect(state.producer).toBe(`github:${workflow}`)
+    expect(agtIn(consumer, 'check').verdict).toMatchObject({ verdict: 'proven', tests: { ran: 3, reused: 0 } })
+
+    // Bytes that differ from what the workflow declared are refused before anything is imported.
+    const other = vitestProject()
+    try {
+      fill(other)
+      served = gzipSync(Buffer.from('{"format":"agt-evidence-bundle","version":1,"records":[]}'))
+      const refused = await run(other, ['evidence', 'pull'], {
+        AGT_TEAM_URL: base,
+        AGT_TEAM_READ_TOKEN: 'read-token',
+      })
+      expect(refused.status).not.toBe(0)
+      expect(refused.stderr).toContain('does not match what the publishing workflow declared')
+    } finally {
+      rmSync(other, { recursive: true, force: true })
+    }
+  } finally {
+    server.close()
+    for (const project of [producer, consumer]) {
+      rmSync(project, { recursive: true, force: true })
+    }
+  }
+})
+
 test('when no configured engine can produce a result, the check could not run', () => {
   const project = browserOnlyProject()
   try {
