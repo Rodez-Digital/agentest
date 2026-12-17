@@ -509,3 +509,24 @@ describe('a manifest as environment', () => {
     expect(ranged('1.0.0', false)).not.toEqual(ranged('1.0.1', false))
   })
 })
+
+describe('paths that changed while tests ran', () => {
+  test('names added, removed and rewritten paths, not unchanged ones', async () => {
+    const { changedPaths } = await import('../src/ledger.ts')
+    const before = new Map([
+      ['same.txt', ' M a'],
+      ['rewritten.txt', ' M a'],
+      ['removed.txt', '?? a'],
+    ])
+    const after = new Map([
+      ['same.txt', ' M a'],
+      ['rewritten.txt', ' M b'],
+      ['added.txt', '?? a'],
+    ])
+    expect([...changedPaths(before, after)].sort()).toEqual([
+      'added.txt',
+      'removed.txt',
+      'rewritten.txt',
+    ])
+  })
+})

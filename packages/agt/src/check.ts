@@ -21,6 +21,8 @@ import { withWorktreeLock, workerBudget } from './coordination.ts'
 import { impactResolver } from './impact-resolution.ts'
 import {
   captureState,
+  captureStateEntries,
+  changedPaths,
   environmentFiles,
   environmentId,
   Ledger,
@@ -898,6 +900,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         const startRun = Date.now()
         batchStartedAt = startRun
         publishTree = new WorkingTree(root, ledger)
+        const treeBefore = captureStateEntries(root)
         const run =
           batch.size > 0
             ? await vitest!.runTestSpecifications(
@@ -912,9 +915,61 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         ran += modules.length
 
         const after = new WorkingTree(root, ledger)
-        const afterState = captureState(root)
-        const stateChanged = afterState !== state
-        const interrupted = run.unhandledErrors.length > 0
+        const treeAfter = captureStateEntries(root)
+        const afterState = treeAfter.state
+        // A test that writes a tracked file (a generator, a snapshot of a template) changes the tree under
+        // the others. Only the tests whose inputs include a changed path lose their proof; a test that
+        // starts processes may have read anything, and a moved HEAD changes every file at once.
+        const headMoved = treeAfter.head !== treeBefore.head
+        const changedInRun = changedPaths(treeBefore.entries, treeAfter.entries)
+        const stateChanged = headMoved || changedInRun.size > 0
+        const touchesChange = (record: Evidence): string | undefined => {
+          if (headMoved) {
+            return 'HEAD'
+          }
+          if (changedInRun.size === 0) {
+            return undefined
+          }
+          if (record.processes.length > 0) {
+            return [...changedInRun][0]
+          }
+          for (const path of [...Object.keys(record.modules), ...Object.keys(record.reads)]) {
+            if (changedInRun.has(path)) {
+              return path
+            }
+          }
+          for (const directory of Object.keys(record.lists)) {
+            const prefix =
+              directory === '' || directory === '.' ? '' : `${directory.replace(/\/$/, '')}/`
+            const inside = [...changedInRun].find((path) => path.startsWith(prefix))
+            if (inside !== undefined) {
+              return inside
+            }
+          }
+          return undefined
+        }
+        // An unhandled error from an isolated test file's own worker is that file's: Vitest tags it with the
+        // file, and isolated files never share a worker. Any other error (the main process, a shared worker)
+        // could have come from any test, and discards the whole run.
+        const erroredFiles = new Map<string, string>()
+        const unattributed: unknown[] = []
+        for (const error of run.unhandledErrors) {
+          const path = (error as { VITEST_TEST_PATH?: unknown }).VITEST_TEST_PATH
+          const test = typeof path === 'string' ? toRelative(root, path) : null
+          const module =
+            test === null
+              ? undefined
+              : modules.find((candidate) => toRelative(root, candidate.moduleId) === test)
+          const id = module && test !== null ? key(module.project.name, test) : undefined
+          if (id !== undefined && observations.get(id)?.isolated === true) {
+            if (!erroredFiles.has(id)) {
+              erroredFiles.set(id, runnerErrorMessage(error).split('\n')[0]!)
+            }
+          } else {
+            unattributed.push(error)
+          }
+        }
+        const interrupted = unattributed.length > 0
         // What a global setup loads is known only once it has run. This run's evidence is keyed by it, and
         // the next check reads it before planning, so a change to any of those files owes every test.
         if (!stateChanged && !interrupted) {
@@ -947,6 +1002,11 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
           if (interrupted) {
             continue
           }
+          const ownError = erroredFiles.get(id)
+          if (ownError !== undefined) {
+            unproven.push({ test, reason: `unhandled error while it ran: ${ownError}` })
+            continue
+          }
 
           const observation = observations.get(id)
           if (!observation) {
@@ -975,27 +1035,26 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
             startedAt: startRun,
             previous: evidence.get(id),
           })
-          if (changedDuringRun !== null) {
-            unproven.push({ test, reason: `${changedDuringRun} changed while it ran` })
+          const touched = changedDuringRun ?? touchesChange(record) ?? null
+          if (touched !== null) {
+            unproven.push({ test, reason: `${touched} changed while it ran` })
             continue
           }
-          if (!stateChanged) {
-            ledger.write(record)
-            recorded.add(id)
-            evidence.set(id, record)
-            current.set(id, record)
-            // The replaced proof stays usable for the bytes it was earned on; proofs for these bytes
-            // are superseded by what just ran on them.
-            const replaced = latest.get(id)
-            ledger.dropAlternates(id, (alternate) => assessor.assess(alternate).length === 0)
-            if (
-              replaced &&
-              replaced.outcome === 'passed' &&
-              !replaced.pending &&
-              assessor.assess(replaced).length > 0
-            ) {
-              ledger.keepAlternate(replaced)
-            }
+          ledger.write(record)
+          recorded.add(id)
+          evidence.set(id, record)
+          current.set(id, record)
+          // The replaced proof stays usable for the bytes it was earned on; proofs for these bytes
+          // are superseded by what just ran on them.
+          const replaced = latest.get(id)
+          ledger.dropAlternates(id, (alternate) => assessor.assess(alternate).length === 0)
+          if (
+            replaced &&
+            replaced.outcome === 'passed' &&
+            !replaced.pending &&
+            assessor.assess(replaced).length > 0
+          ) {
+            ledger.keepAlternate(replaced)
           }
         }
         for (const [id, { test }] of batch) {
@@ -1003,14 +1062,18 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
             unproven.push({ test, reason: 'did not run' })
           }
         }
-        for (const error of run.unhandledErrors) {
+        for (const error of unattributed) {
           unproven.push({
             test: '(run)',
             reason: `unhandled error: ${runnerErrorMessage(error).split('\n')[0]}`,
           })
         }
         if (stateChanged) {
-          unproven.push({ test: '(run)', reason: 'working tree changed while Vitest ran' })
+          const named = headMoved ? 'HEAD' : [...changedInRun].slice(0, 5).join(', ')
+          unproven.push({
+            test: '(run)',
+            reason: `working tree changed while Vitest ran: ${named}`,
+          })
         }
         decided &&= !stateChanged && !interrupted
       }

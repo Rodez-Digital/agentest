@@ -1090,8 +1090,9 @@ test('a runner error cannot seed or revive passing evidence', () => {
     const cold = agtIn(project, 'check')
     expect(cold.stderr).toBe('')
     expect(cold.status).toBe(2)
+    // The error came from the file's own isolated worker, so it is that file's.
     expect(cold.verdict.unproven).toEqual([
-      { test: '(run)', reason: 'unhandled error: injected runner error' },
+      { test: 'task.test.mjs', reason: 'unhandled error while it ran: injected runner error' },
     ])
     expect(agtIn(project, 'check').status).toBe(2)
 

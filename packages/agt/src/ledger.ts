@@ -86,20 +86,52 @@ export function cleanCommit(root: string): string {
 }
 
 /** HEAD plus every uncommitted difference, by content. Same bytes, same state, in any worktree. */
-export function captureState(root: string): string {
+/**
+ * The working tree's state beyond HEAD: each path `git status` lists, with its status and a hash of its
+ * bytes. Two captures name the paths that changed between them.
+ */
+export function captureStateEntries(root: string): {
+  state: string
+  head: string
+  entries: Map<string, string>
+} {
   const head = git(root, 'rev-parse', '--revs-only', 'HEAD').trim()
   const status = git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all')
   const hash = createHash('sha1').update(head)
+  const entries = new Map<string, string>()
   for (const entry of status.split('\0').filter(Boolean).sort()) {
     const path = entry.slice(3)
     hash.update(entry.slice(0, 3)).update(path)
+    let bytes: Buffer | string
     try {
-      hash.update(readFileSync(join(root, path)))
+      bytes = readFileSync(join(root, path))
     } catch {
-      hash.update('\0absent')
+      bytes = '\0absent'
+    }
+    hash.update(bytes)
+    entries.set(path, `${entry.slice(0, 3)}${createHash('sha1').update(bytes).digest('hex')}`)
+  }
+  return { state: `st_${hash.digest('hex').slice(0, 20)}`, head, entries }
+}
+
+export function captureState(root: string): string {
+  return captureStateEntries(root).state
+}
+
+/** Paths whose status or bytes differ between two captures of the same HEAD. */
+export function changedPaths(before: Map<string, string>, after: Map<string, string>): Set<string> {
+  const changed = new Set<string>()
+  for (const [path, value] of after) {
+    if (before.get(path) !== value) {
+      changed.add(path)
     }
   }
-  return `st_${hash.digest('hex').slice(0, 20)}`
+  for (const path of before.keys()) {
+    if (!after.has(path)) {
+      changed.add(path)
+    }
+  }
+  return changed
 }
 
 const GLOBAL_INPUT =
