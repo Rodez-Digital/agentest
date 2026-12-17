@@ -552,6 +552,8 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
   const observations = new Map<string, TestModuleObservation>()
   // Set once work is claimed: tells waiting checks how each claimed file ended (machine.ts, note).
   let moduleEnded: ((module: TestModule) => void) | undefined
+  // Set once work is claimed: publishes a file's provisional proof once its observation has arrived.
+  let observed: ((id: string) => void) | undefined
 
   // Workers inherit this process's directory. `root` alone leaves them where the command was typed,
   // and tests that resolve paths from `process.cwd()` then fail or, worse, pass against other files.
@@ -581,6 +583,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       const test = toRelative(root, filepath)
       if (test !== null) {
         observations.set(key(project.name, test), observation)
+        observed?.(key(project.name, test))
       }
     })
     // Every worker on the machine, from every agt check, starts only with a machine slot (machine.ts).
@@ -745,6 +748,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
           }
           const environmentNow =
             record.environment === observedEnvironment ? observedEnvironment : undefined
+          assessor.include(Object.keys(record.modules))
           if (assessor.assess(record, environmentNow).length > 0) {
             assessor.forget(record)
             continue
@@ -759,13 +763,49 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         machine?.noteSharedProofs(shared)
       }
       runnerStarted = performance.now()
+      // A file's proof is published as soon as the file is done, for scheduling only: the module ends
+      // and its observation arrives in either order, so whichever comes second publishes.
+      const ended = new Map<string, TestModule>()
+      let batchStartedAt = Date.now()
+      let publishTree = new WorkingTree(root, ledger)
+      const publish = (id: string) => {
+        const work = works.get(id)
+        const module = ended.get(id)
+        const observation = observations.get(id)
+        if (!machine || !work || !module || !observation || module.state() !== 'passed') {
+          return
+        }
+        try {
+          const { evidence: record, changedDuringRun } = buildEvidence({
+            root,
+            ledger,
+            tree: publishTree,
+            project: module.project.name,
+            projectEnv: new Set(Object.keys(module.project.config.env ?? {})),
+            test: toRelative(root, module.moduleId)!,
+            observation,
+            module,
+            environment,
+            state,
+            startedAt: batchStartedAt,
+            previous: evidence.get(id),
+          })
+          if (changedDuringRun === null) {
+            machine.publish(work, JSON.stringify(record))
+          }
+        } catch {}
+      }
       moduleEnded = (module) => {
         const test = toRelative(root, module.moduleId)
-        const work = test === null ? undefined : works.get(key(module.project.name, test))
-        if (machine && work) {
+        const id = test === null ? undefined : key(module.project.name, test)
+        const work = id === undefined ? undefined : works.get(id)
+        if (machine && work && id !== undefined) {
           machine.note(work, module.state() === 'passed' ? 'passed' : 'not-passed')
+          ended.set(id, module)
+          publish(id)
         }
       }
+      observed = publish
       // Another check may have finished this work between planning and claiming it.
       if (machine) {
         takeShared(mine)
@@ -776,12 +816,40 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       // not passing runs here at once (a proof that did not pass is never shared), one it released is reused
       // when its proof holds for these bytes and run otherwise.
       const deadline = performance.now() + CLAIM_WAIT_MS
+      // A provisional proof that already fails here for this tree's bytes will fail as a ledger proof too:
+      // that file is run now rather than after the other check's whole batch. One that holds is still
+      // taken only from the ledger, once the other check has decided its batch. Its environment is the one
+      // the other check saw after its global setup; the claim key already matched the planning one.
+      const settled = new Map<string, boolean>()
+      const wontHold = (unit: string) => {
+        if (settled.has(unit)) {
+          return settled.get(unit)!
+        }
+        const text = machine?.provisional(unit)
+        if (text === undefined) {
+          return false
+        }
+        let record: Evidence
+        try {
+          record = JSON.parse(text) as Evidence
+        } catch {
+          return false
+        }
+        assessor.include(Object.keys(record.modules))
+        const fails = assessor.assess(record, record.environment).length > 0
+        if (fails) {
+          assessor.forget(record)
+        }
+        settled.set(unit, fails)
+        return fails
+      }
       if (machine) {
         while (deferred.size > 0) {
           const ready = new Set(
             await machine.waitForAny(
               [...deferred.keys()].map((id) => works.get(id)!),
               deadline,
+              wontHold,
             ),
           )
           const batch = new Map([...deferred].filter(([id]) => ready.has(works.get(id)!)))
@@ -811,6 +879,8 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
           }
         }
         const startRun = Date.now()
+        batchStartedAt = startRun
+        publishTree = new WorkingTree(root, ledger)
         const run =
           batch.size > 0
             ? await vitest!.runTestSpecifications(

@@ -460,3 +460,31 @@ describe('declarations', () => {
     expect(aliasesIn('export { a as b, c as d } from "./x"', new Set(['a']))).toEqual(['b'])
   })
 })
+
+describe('evidence that arrives after planning (another check proved it)', () => {
+  // The test reads an exported constant whose value differs here: planning saw no evidence, so the
+  // assessor knew none of these modules.
+  const before = 'export const value = 1\n'
+  const after = 'export const value = 2\n'
+  const testFile =
+    "import { value } from './dep'\nimport { expect, test } from 'vitest'\ntest('t', () => expect(value).toBeGreaterThan(0))\n"
+  const shared = evidence(
+    { 'dep.ts': dependency(before), 't.test.ts': dependency(testFile) },
+    { test: 't.test.ts' },
+  )
+  const tree = () => fakeTree({ 'dep.ts': after, 't.test.ts': testFile }, blobs(before))
+
+  test('owes the test once its modules are included', () => {
+    const assessor = new Assessor(tree(), 'env', 'st', [])
+    assessor.include(Object.keys(shared.modules))
+    expect(assessor.assess(shared).map((reason) => reason.kind)).toEqual(['dependency-path'])
+  })
+
+  test('including modules clears what was worked out over the narrower set', () => {
+    const assessor = new Assessor(tree(), 'env', 'st', ['dep.ts'])
+    // Over a set without the test file there is no route to it: this is the gap include() closes.
+    expect(assessor.assess(shared)).toEqual([])
+    assessor.include(['t.test.ts'])
+    expect(assessor.assess(shared).map((reason) => reason.kind)).toEqual(['dependency-path'])
+  })
+})

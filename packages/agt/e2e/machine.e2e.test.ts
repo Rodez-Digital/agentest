@@ -258,6 +258,66 @@ test('a waiting agent runs a file the other noted as failing at once, not after 
   expect(Math.max(...fails)).toBeLessThan(at('slow', 'end')[0])
 })
 
+test('a waiting agent runs a file whose proof will not hold for its bytes before the other is done', async () => {
+  // Both trees have the same test file (one claim key), but it reads a module that differs between them:
+  // the other agent's proof cannot hold here, which its provisional proof shows long before its batch ends.
+  rmSync(join(repo, '.git', 'agt'), { recursive: true, force: true })
+  setBytes(false)
+  const probe = join(scratch, 'probe-provisional')
+  mkdirSync(probe, { recursive: true })
+  const stamp = (name: string, at: string) =>
+    `appendFileSync(join(process.env.AGT_E2E_PROBE, 'times.log'), '${name} ${at} ' + Date.now() + '\\n')`
+  const pair = worktrees.slice(0, 2)
+  pair.forEach((cwd, index) => {
+    for (let file = 0; file < FILES; file++) {
+      rmSync(join(cwd, `probe-${file}.test.mjs`))
+    }
+    writeFileSync(
+      join(cwd, 'slow.test.mjs'),
+      `import { appendFileSync } from 'node:fs'\nimport { join } from 'node:path'\nimport { test } from 'vitest'\ntest('slow', async () => {\n  ${stamp('slow', 'start')}\n  await new Promise((done) => setTimeout(done, 3000))\n  ${stamp('slow', 'end')}\n})\n`,
+    )
+    writeFileSync(join(cwd, 'dep.mjs'), `export const value = ${index + 1}\n`)
+    writeFileSync(
+      join(cwd, 'diverge.test.mjs'),
+      `import { appendFileSync } from 'node:fs'\nimport { join } from 'node:path'\nimport { expect, test } from 'vitest'\nimport { value } from './dep.mjs'\ntest('diverge', () => {\n  ${stamp('diverge', 'start')}\n  expect(value).toBeGreaterThan(0)\n})\n`,
+    )
+  })
+  const machineDir = join(scratch, 'machine-provisional')
+  const env = { AGT_MACHINE_DIR: machineDir, AGT_MACHINE_WORKERS: '12', AGT_E2E_PROBE: probe }
+  const first = run(pair[0], env, 'check', '--json')
+  const claims = join(machineDir, 'claims')
+  for (let tries = 0; tries < 600; tries++) {
+    if (
+      existsSync(claims) &&
+      readdirSync(claims).filter((name) => name.endsWith('.lock')).length === 2
+    ) {
+      break
+    }
+    await new Promise((done) => setTimeout(done, 50))
+  }
+  const second = run(pair[1], env, 'check', '--json')
+  const verdicts = await Promise.all([first, second])
+  for (const cwd of pair) {
+    for (const name of ['slow.test.mjs', 'dep.mjs', 'diverge.test.mjs']) {
+      rmSync(join(cwd, name))
+    }
+  }
+  setBytes(false)
+
+  const times = readFileSync(join(probe, 'times.log'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => line.split(' '))
+  const at = (name: string, edge: string) =>
+    times.filter(([n, e]) => n === name && e === edge).map(([, , ms]) => Number(ms))
+  expect(verdicts.map((verdict) => verdict.verdict)).toEqual(['proven', 'proven'])
+  expect(at('slow', 'start')).toHaveLength(1)
+  expect(verdicts[1].machine.sharedProofs).toBe(1)
+  const diverge = at('diverge', 'start')
+  expect(diverge).toHaveLength(2)
+  expect(Math.max(...diverge)).toBeLessThan(at('slow', 'end')[0])
+})
+
 test('with a global setup, the waiting agent still reuses what the other proved for these bytes', async () => {
   // The other check keys its proofs by what its global setup loaded, known only after it ran; the waiter
   // planned before that. On a fresh ledger the two environments differ unless the waiter recomputes.

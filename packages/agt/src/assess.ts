@@ -96,6 +96,22 @@ export class Assessor {
     private resolveForProject: (project: string) => ImpactResolver | undefined = () => undefined,
   ) {}
 
+  /**
+   * Widens the modules a changed binding is looked for in. Evidence that arrives after planning (another
+   * check proved it for these bytes) can load modules no stored evidence did; without them the impact
+   * graph has no route from a changed binding to its test, and that evidence would pass unseen. Clears
+   * what was computed over the narrower set.
+   */
+  include(modules: Iterable<string>): void {
+    const known = new Set(this.allModules)
+    const added = [...modules].filter((module) => !known.has(module))
+    if (added.length > 0) {
+      this.allModules = [...this.allModules, ...added]
+      this.changes.clear()
+      this.impact.clear()
+    }
+  }
+
   /** `environment` overrides the one this check planned with (see check.ts, proofs another check wrote). */
   assess(evidence: Evidence, environment = this.environment): Reason[] {
     if (evidence.environment !== environment) {

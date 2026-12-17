@@ -153,6 +153,32 @@ describe('sharing worker slots between checks', () => {
     b.close()
   })
 
+  test('a provisional proof is readable by others only while its holder keeps the claim', async () => {
+    const { session } = machine(2)
+    const a = session(101)
+    const b = session(202)
+    a.claim('work-1')
+    b.publish('work-1', '{"from":"b"}') // not b's claim: ignored
+    expect(b.provisional('work-1')).toBeUndefined()
+    a.publish('work-1', '{"from":"a"}')
+    expect(b.provisional('work-1')).toBe('{"from":"a"}')
+    expect(a.provisional('work-1')).toBeUndefined()
+
+    // The caller decides from it that the work is ready before the holder lets go.
+    const ready = b.waitForAny(
+      ['work-1'],
+      performance.now() + 5000,
+      (unit) => b.provisional(unit) !== undefined,
+    )
+    expect(await ready).toEqual(['work-1'])
+
+    a.releaseClaims()
+    a.claim('work-1')
+    expect(b.provisional('work-1')).toBeUndefined()
+    a.close()
+    b.close()
+  })
+
   test('past the deadline every unit is ready', async () => {
     const { session } = machine(1)
     const a = session(101)

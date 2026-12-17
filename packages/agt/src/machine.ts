@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -207,6 +208,7 @@ export class MachineSession {
     for (const work of this.claims) {
       if (readPid(this.claimPath(work)) === this.pid) {
         removeLock(this.notePath(work))
+        removeLock(this.proofPath(work))
         removeLock(this.claimPath(work))
       }
     }
@@ -227,6 +229,36 @@ export class MachineSession {
     } catch {}
   }
 
+  /**
+   * Publishes the proof a claimed file just earned, before this check's batch is over and so before the
+   * batch could still be discarded (tree changed, unhandled error). Only scheduling reads it: a waiter that
+   * finds it does not hold for its own bytes runs the file at once. Proofs are taken only from the ledger.
+   */
+  publish(work: string, proof: string): void {
+    if (!this.claims.has(work)) {
+      return
+    }
+    const path = this.proofPath(work)
+    try {
+      writeFileSync(`${path}.${this.pid}.tmp`, proof)
+      renameSync(`${path}.${this.pid}.tmp`, path)
+    } catch {
+      removeLock(`${path}.${this.pid}.tmp`)
+    }
+  }
+
+  /** The provisional proof another live check published for work it still holds. */
+  provisional(work: string): string | undefined {
+    if (!this.heldByOther(work)) {
+      return undefined
+    }
+    try {
+      return readFileSync(this.proofPath(work), 'utf8')
+    } catch {
+      return undefined
+    }
+  }
+
   /** The outcome another live check noted for work it still holds. */
   noteOf(work: string): 'passed' | 'not-passed' | undefined {
     if (!this.heldByOther(work)) {
@@ -242,15 +274,22 @@ export class MachineSession {
 
   /**
    * Resolves with the units of `work` that need no more waiting: no other live check holds them, or the one
-   * that does noted they did not pass. Resolves with all of them once `deadline` (a performance.now() time)
-   * is past. The time spent counts as claimWaitMs.
+   * that does noted they did not pass, or `alsoReady` says so (the caller found the provisional proof does
+   * not hold for its bytes). Resolves with all of them once `deadline` (a performance.now() time) is past.
+   * The time spent counts as claimWaitMs.
    */
-  async waitForAny(work: readonly string[], deadline: number): Promise<string[]> {
+  async waitForAny(
+    work: readonly string[],
+    deadline: number,
+    alsoReady: (work: string) => boolean = () => false,
+  ): Promise<string[]> {
     const started = performance.now()
     let delay = 20
     let ready: string[] = []
     for (;;) {
-      ready = work.filter((unit) => !this.heldByOther(unit) || this.noteOf(unit) === 'not-passed')
+      ready = work.filter(
+        (unit) => !this.heldByOther(unit) || this.noteOf(unit) === 'not-passed' || alsoReady(unit),
+      )
       if (ready.length > 0 || performance.now() >= deadline) {
         break
       }
@@ -267,6 +306,10 @@ export class MachineSession {
 
   private notePath(work: string): string {
     return join(this.dir, 'claims', `${work}.note`)
+  }
+
+  private proofPath(work: string): string {
+    return join(this.dir, 'claims', `${work}.proof`)
   }
 
   private tryTake(): number | undefined {
