@@ -1,8 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process'
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -197,6 +199,63 @@ test('a check that runs its own work and then work it waited for counts and repo
       ),
     ).toHaveLength(1)
   }
+})
+
+test('a waiting agent runs a file the other noted as failing at once, not after the other is done', async () => {
+  rmSync(join(repo, '.git', 'agt'), { recursive: true, force: true })
+  setBytes(false)
+  const probe = join(scratch, 'probe-notes')
+  mkdirSync(probe, { recursive: true })
+  const stamp = (name: string, at: string) =>
+    `appendFileSync(join(process.env.AGT_E2E_PROBE, 'times.log'), '${name} ${at} ' + Date.now() + '\\n')`
+  const pair = worktrees.slice(0, 2)
+  for (const cwd of pair) {
+    for (let file = 0; file < FILES; file++) {
+      rmSync(join(cwd, `probe-${file}.test.mjs`))
+    }
+    writeFileSync(
+      join(cwd, 'slow.test.mjs'),
+      `import { appendFileSync } from 'node:fs'\nimport { join } from 'node:path'\nimport { test } from 'vitest'\ntest('slow', async () => {\n  ${stamp('slow', 'start')}\n  await new Promise((done) => setTimeout(done, 3000))\n  ${stamp('slow', 'end')}\n})\n`,
+    )
+    writeFileSync(
+      join(cwd, 'fails.test.mjs'),
+      `import { appendFileSync } from 'node:fs'\nimport { join } from 'node:path'\nimport { expect, test } from 'vitest'\ntest('fails', () => {\n  ${stamp('fails', 'start')}\n  expect(1).toBe(2)\n})\n`,
+    )
+  }
+  const machineDir = join(scratch, 'machine-notes')
+  const env = { AGT_MACHINE_DIR: machineDir, AGT_MACHINE_WORKERS: '12', AGT_E2E_PROBE: probe }
+  const first = run(pair[0], env, 'check', '--json')
+  // The second agent starts once the first holds both files.
+  const claims = join(machineDir, 'claims')
+  for (let tries = 0; tries < 600; tries++) {
+    if (
+      existsSync(claims) &&
+      readdirSync(claims).filter((name) => name.endsWith('.lock')).length === 2
+    ) {
+      break
+    }
+    await new Promise((done) => setTimeout(done, 50))
+  }
+  const second = run(pair[1], env, 'check', '--json')
+  const verdicts = await Promise.all([first, second])
+  for (const cwd of pair) {
+    rmSync(join(cwd, 'slow.test.mjs'))
+    rmSync(join(cwd, 'fails.test.mjs'))
+  }
+  setBytes(false)
+
+  const times = readFileSync(join(probe, 'times.log'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => line.split(' '))
+  const at = (name: string, edge: string) =>
+    times.filter(([n, e]) => n === name && e === edge).map(([, , ms]) => Number(ms))
+  expect(verdicts.map((verdict) => verdict.verdict)).toEqual(['failing', 'failing'])
+  expect(at('slow', 'start')).toHaveLength(1)
+  expect(verdicts[1].machine.sharedProofs).toBe(1)
+  const fails = at('fails', 'start')
+  expect(fails).toHaveLength(2)
+  expect(Math.max(...fails)).toBeLessThan(at('slow', 'end')[0])
 })
 
 test('control: without the shared machine directory, the same two agents both run everything', async () => {

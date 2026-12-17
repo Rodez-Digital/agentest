@@ -550,6 +550,8 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
   const { root, store } = openRepository(options.cwd)
   const ledger = new Ledger(store)
   const observations = new Map<string, TestModuleObservation>()
+  // Set once work is claimed: tells waiting checks how each claimed file ended (machine.ts, note).
+  let moduleEnded: ((module: TestModule) => void) | undefined
 
   // Workers inherit this process's directory. `root` alone leaves them where the command was typed,
   // and tests that resolve paths from `process.cwd()` then fail or, worse, pass against other files.
@@ -564,7 +566,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       {
         root: options.cwd,
         watch: false,
-        reporters: [{}],
+        reporters: [{ onTestModuleEnd: (module) => moduleEnded?.(module) }],
         includeTaskLocation: true,
         project: options.project,
         experimental: { observe: true },
@@ -747,23 +749,42 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         machine?.noteSharedProofs(shared)
       }
       runnerStarted = performance.now()
+      moduleEnded = (module) => {
+        const test = toRelative(root, module.moduleId)
+        const work = test === null ? undefined : works.get(key(module.project.name, test))
+        if (machine && work) {
+          machine.note(work, module.state() === 'passed' ? 'passed' : 'not-passed')
+        }
+      }
       // Another check may have finished this work between planning and claiming it.
       if (machine) {
         takeShared(mine)
       }
       await runBatch(mine)
       machine?.releaseClaims()
-      if (machine && deferred.size > 0) {
-        await machine.waitForOthers(
-          [...deferred.keys()].map((id) => works.get(id)!),
-          CLAIM_WAIT_MS,
-        )
-        takeShared(deferred)
-        for (const id of deferred.keys()) {
-          machine.claim(works.get(id)!)
+      // Deferred work is taken up as it becomes known, not all at the end: a file the other check noted as
+      // not passing runs here at once (a proof that did not pass is never shared), one it released is reused
+      // when its proof holds for these bytes and run otherwise.
+      const deadline = performance.now() + CLAIM_WAIT_MS
+      if (machine) {
+        while (deferred.size > 0) {
+          const ready = new Set(
+            await machine.waitForAny(
+              [...deferred.keys()].map((id) => works.get(id)!),
+              deadline,
+            ),
+          )
+          const batch = new Map([...deferred].filter(([id]) => ready.has(works.get(id)!)))
+          for (const id of batch.keys()) {
+            deferred.delete(id)
+          }
+          takeShared(batch)
+          for (const id of batch.keys()) {
+            machine.claim(works.get(id)!)
+          }
+          await runBatch(batch)
+          machine.releaseClaims()
         }
-        await runBatch(deferred)
-        machine.releaseClaims()
       }
       runnerFinished = performance.now()
 

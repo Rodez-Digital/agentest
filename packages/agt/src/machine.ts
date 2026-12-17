@@ -206,14 +206,67 @@ export class MachineSession {
   releaseClaims(): void {
     for (const work of this.claims) {
       if (readPid(this.claimPath(work)) === this.pid) {
+        removeLock(this.notePath(work))
         removeLock(this.claimPath(work))
       }
     }
     this.claims.clear()
   }
 
+  /**
+   * Tells checks waiting for a claimed unit of work how it ended, before this check's batch is over. Only
+   * scheduling reads it: a waiter runs a file whose note says it did not pass at once, since a proof that
+   * did not pass is never shared. Proofs themselves still come only from the ledger.
+   */
+  note(work: string, outcome: 'passed' | 'not-passed'): void {
+    if (!this.claims.has(work)) {
+      return
+    }
+    try {
+      writeFileSync(this.notePath(work), outcome)
+    } catch {}
+  }
+
+  /** The outcome another live check noted for work it still holds. */
+  noteOf(work: string): 'passed' | 'not-passed' | undefined {
+    if (!this.heldByOther(work)) {
+      return undefined
+    }
+    try {
+      const outcome = readFileSync(this.notePath(work), 'utf8')
+      return outcome === 'passed' || outcome === 'not-passed' ? outcome : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Resolves with the units of `work` that need no more waiting: no other live check holds them, or the one
+   * that does noted they did not pass. Resolves with all of them once `deadline` (a performance.now() time)
+   * is past. The time spent counts as claimWaitMs.
+   */
+  async waitForAny(work: readonly string[], deadline: number): Promise<string[]> {
+    const started = performance.now()
+    let delay = 20
+    let ready: string[] = []
+    for (;;) {
+      ready = work.filter((unit) => !this.heldByOther(unit) || this.noteOf(unit) === 'not-passed')
+      if (ready.length > 0 || performance.now() >= deadline) {
+        break
+      }
+      await sleep(delay)
+      delay = Math.min(delay * 2, this.pollMs * 5)
+    }
+    this.stats.claimWaitMs = (this.stats.claimWaitMs ?? 0) + (performance.now() - started)
+    return ready.length > 0 ? ready : [...work]
+  }
+
   private claimPath(work: string): string {
     return join(this.dir, 'claims', `${work}.lock`)
+  }
+
+  private notePath(work: string): string {
+    return join(this.dir, 'claims', `${work}.note`)
   }
 
   private tryTake(): number | undefined {

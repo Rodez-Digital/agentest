@@ -127,6 +127,42 @@ describe('sharing worker slots between checks', () => {
     live.close()
   })
 
+  test('a file the holder noted as not passing is ready at once; one that passed waits for the release', async () => {
+    const { session } = machine(2)
+    const a = session(101)
+    const b = session(202)
+    a.claim('work-pass')
+    a.claim('work-fail')
+    b.note('work-fail', 'not-passed') // not b's claim: ignored
+    expect(b.noteOf('work-fail')).toBeUndefined()
+
+    a.note('work-pass', 'passed')
+    const waiting = b.waitForAny(['work-pass', 'work-fail'], performance.now() + 5000)
+    expect(await waits(waiting)).toBe(true)
+    a.note('work-fail', 'not-passed')
+    expect(await waiting).toEqual(['work-fail'])
+
+    const rest = b.waitForAny(['work-pass'], performance.now() + 5000)
+    expect(await waits(rest)).toBe(true)
+    a.releaseClaims()
+    expect(await rest).toEqual(['work-pass'])
+    // Releasing takes the notes with the claims: a later holder starts clean.
+    a.claim('work-fail')
+    expect(b.noteOf('work-fail')).toBeUndefined()
+    a.close()
+    b.close()
+  })
+
+  test('past the deadline every unit is ready', async () => {
+    const { session } = machine(1)
+    const a = session(101)
+    const b = session(202)
+    a.claim('work-1')
+    expect(await b.waitForAny(['work-1'], performance.now() + 30)).toEqual(['work-1'])
+    a.close()
+    b.close()
+  })
+
   test('waiting for work gives up at the timeout', async () => {
     const { session } = machine(1)
     const a = session(101)
