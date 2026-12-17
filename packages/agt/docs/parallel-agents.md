@@ -72,6 +72,28 @@ started or stopped, and a killed agent releases everything it held.
 | 4 | Own changes first, optional fail-fast. | Time to first failure in the benchmark. |
 | 5 | 0.2 release: also the benchmark fixes (jest-dom false failures, per-project environment, evidence kept on unrelated writes and errors). | Rerun the five public repos and the multi-agent benchmark. |
 
+## After 0.2: a machine service that answers before it is asked
+
+Phases 1 to 4 keep the machine standing and remove duplicate work without any resident process. The next
+step turns checks into a machine service; it needs a resident process (daemon) that joins the same slot
+protocol as one more client, so checks without the daemon keep working.
+
+| Phase | Deliverable | Pays off when |
+|---|---|---|
+| 6 | Learned cost: the ledger records each file's duration and worker peak memory; the slot budget packs by measured cost instead of a fixed `workerGb`. | Suites mix light node files and heavy jsdom/app files. |
+| 7 | Speculative checks: the daemon watches every worktree, and with free slots (lowest priority, yielding to any asked check) proves what changed. `agt check` then finds the answer in the ledger. | Agents pause between edit and check; target p50 verdict latency under 2 s for a small change. |
+| 8 | Shared transform cache keyed by content (blob hash): each distinct file is transformed once per machine, across worktrees. | Transform time dominates owed files (measure first). |
+| 9 | Shared resources as leases: one browser with a context per Playwright run, port ranges, and template-cloned databases. | Playwright suites and e2e with a database. |
+| R | Research only: warm workers (zygote). Windows has no `fork`; `vm` contexts break singletons and `instanceof`. Only if profiles show worker start-up still dominates. | — |
+
+Already in agt, so not on this list: content identity of modules (ledger hashes, shared through the Git common
+directory), function-level selection from precise V8 coverage, detected non-hermeticity (clock, temp paths,
+spawned processes, unhandled errors), structured verdicts over MCP.
+
+Measured priority (public-repo benchmark, `FINDINGS.md` in the trials folder): today most reuse is lost to
+coarse invalidation (repository-wide environment, whole-run discards on one write or one error). Speculation
+on top of a cache that invalidates too much only spends CPU, so those fixes come first (phase 5).
+
 ## Open questions
 
 - Per-worker cost varies (jsdom app tests use far more than node unit tests). Phase 1 uses a fixed estimate;
