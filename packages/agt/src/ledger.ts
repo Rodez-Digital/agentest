@@ -25,11 +25,28 @@ function git(cwd: string, ...args: string[]): string {
   })
 }
 
+const PAUSE = new Int32Array(new SharedArrayBuffer(4))
+
 /** Writes through a rename, so a concurrent reader sees the old record or the new one, never half. */
 function writeAtomic(path: string, data: string | Buffer): void {
   const temporary = `${path}.${randomUUID()}.tmp`
   writeFileSync(temporary, data)
-  renameSync(temporary, path)
+  // On Windows a rename onto a file another process is replacing or reading at that moment fails with
+  // EPERM/EACCES/EBUSY (checks in sibling worktrees share one ledger). The other writer is done within
+  // milliseconds; retry briefly, then give up with the original error.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(temporary, path)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (attempt >= 40 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) {
+        rmSync(temporary, { force: true })
+        throw error
+      }
+      Atomics.wait(PAUSE, 0, 0, Math.min(5 * (attempt + 1), 50))
+    }
+  }
 }
 
 /** What is known about a bundle of proofs imported from another machine. */
@@ -302,6 +319,15 @@ export class Ledger {
       }
     }
     return out
+  }
+
+  /** The latest record for one test file, as it is on disk now (another check may have just written it). */
+  read(id: string): Evidence | undefined {
+    try {
+      return JSON.parse(readFileSync(join(this.evidenceDir, `${id}.json`), 'utf8')) as Evidence
+    } catch {
+      return undefined
+    }
   }
 
   write(evidence: Evidence): void {

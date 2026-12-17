@@ -1,5 +1,12 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -65,9 +72,12 @@ afterAll(() => {
   rmSync(scratch, { recursive: true, force: true })
 })
 
-function check(cwd: string, env: Record<string, string>): Promise<any> {
+const check = (cwd: string, env: Record<string, string>) =>
+  run(cwd, env, 'check', '--all', '--json')
+
+function run(cwd: string, env: Record<string, string>, ...args: string[]): Promise<any> {
   return new Promise((done, fail) => {
-    const child = spawn(process.execPath, [bin, 'check', '--all', '--json'], {
+    const child = spawn(process.execPath, [bin, ...args], {
       cwd,
       env: { ...process.env, ...env },
     })
@@ -86,8 +96,24 @@ function check(cwd: string, env: Record<string, string>): Promise<any> {
   })
 }
 
+/**
+ * Gives every worktree its own bytes, so no check can reuse another's work and each runs all its files: the
+ * slot tests measure the budget alone. The same-bytes tests restore the committed files.
+ */
+function setBytes(distinct: boolean) {
+  worktrees.forEach((cwd, index) => {
+    git(cwd, 'checkout', '--', '.')
+    if (distinct) {
+      for (let file = 0; file < FILES; file++) {
+        appendFileSync(join(cwd, `probe-${file}.test.mjs`), `// worktree ${index}\n`)
+      }
+    }
+  })
+}
+
 /** Starts one check per worktree at once; returns their verdicts and the most files seen running together. */
 async function agentsTogether(slots: number) {
+  setBytes(true)
   const probe = join(scratch, `probe-${slots}`)
   mkdirSync(probe, { recursive: true })
   const env = {
@@ -116,4 +142,51 @@ test('checks from several agents together never run more files than the machine 
 test('control: with room for all of them, the same checks do overlap', async () => {
   const { peak } = await agentsTogether(12)
   expect(peak).toBeGreaterThan(2)
+})
+
+test('agents on the same bytes run each test file once between them, and both get the answer', async () => {
+  // The two tests above leave proofs in the shared ledger; start from none, so every file is owed.
+  rmSync(join(repo, '.git', 'agt'), { recursive: true, force: true })
+  setBytes(false)
+  const probe = join(scratch, 'probe-shared')
+  mkdirSync(probe, { recursive: true })
+  const env = {
+    AGT_MACHINE_DIR: join(scratch, 'machine-shared'),
+    AGT_MACHINE_WORKERS: '12',
+    AGT_E2E_PROBE: probe,
+  }
+  const pair = worktrees.slice(0, 2)
+  const verdicts = await Promise.all(pair.map((cwd) => run(cwd, env, 'check', '--json')))
+  const executions = readFileSync(join(probe, 'running.log'), 'utf8').trim().split('\n').length
+  expect(verdicts.map((verdict) => verdict.verdict)).toEqual(['proven', 'proven'])
+  expect(executions).toBe(FILES)
+  expect(verdicts.reduce((sum, verdict) => sum + verdict.tests.ran, 0)).toBe(FILES)
+  expect(verdicts.reduce((sum, verdict) => sum + (verdict.machine.sharedProofs ?? 0), 0)).toBe(
+    FILES,
+  )
+})
+
+test('control: without the shared machine directory, the same two agents both run everything', async () => {
+  rmSync(join(repo, '.git', 'agt'), { recursive: true, force: true })
+  setBytes(false)
+  const probe = join(scratch, 'probe-apart')
+  mkdirSync(probe, { recursive: true })
+  const pair = worktrees.slice(0, 2)
+  const verdicts = await Promise.all(
+    pair.map((cwd, index) =>
+      run(
+        cwd,
+        {
+          AGT_MACHINE_DIR: join(scratch, `machine-apart-${index}`),
+          AGT_MACHINE_WORKERS: '12',
+          AGT_E2E_PROBE: probe,
+        },
+        'check',
+        '--json',
+      ),
+    ),
+  )
+  const executions = readFileSync(join(probe, 'running.log'), 'utf8').trim().split('\n').length
+  expect(verdicts.map((verdict) => verdict.verdict)).toEqual(['proven', 'proven'])
+  expect(executions).toBe(2 * FILES)
 })

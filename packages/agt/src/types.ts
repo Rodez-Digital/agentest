@@ -155,6 +155,10 @@ export interface Verdict {
     peak: number
     /** Most other checks seen wanting slots at once. */
     sharedWith: number
+    /** Time spent waiting for other checks to finish work this one also owed. */
+    claimWaitMs?: number
+    /** Owed files another check proved for the same bytes while this one waited, so they did not run here. */
+    sharedProofs?: number
   }
   /** Runner artifacts retained for diagnosis. */
   artifacts?: string[]

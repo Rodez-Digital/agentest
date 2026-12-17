@@ -66,6 +66,8 @@ const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/
 /** Precise coverage slows a run by ~1.6× (ADR 0015), which must not turn into timeouts. */
 const OBSERVATION_TIMEOUT_FACTOR = 2
 const MAX_DIFF = 1200
+/** Longest a check waits for another one to finish work both owe before running it itself. */
+const CLAIM_WAIT_MS = 10 * 60 * 1000
 
 const discard = () => new Writable({ write: (_chunk, _encoding, done) => done() })
 
@@ -695,130 +697,201 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
     const workerTotalsMs = { prepare: 0, environment: 0, setup: 0, collect: 0, tests: 0 }
 
     if (!options.dry) {
-      // Invalidate prior proofs before handing their specs to the worker. A crash or interrupted run
-      // leaves them owed, with their original baseline intact until a trustworthy result replaces it.
-      for (const id of owed.keys()) {
-        const previous = evidence.get(id)
-        if (previous && !previous.pending) {
-          const pending: Evidence = { ...previous, pending: true }
-          ledger.write(pending)
-          evidence.set(id, pending)
-        }
-      }
-      const startRun = Date.now()
-      runnerStarted = performance.now()
-      const run =
-        owed.size > 0
-          ? await vitest.runTestSpecifications(
-              [...owed.values()].map((entry) => entry.specification),
-            )
-          : { testModules: [], unhandledErrors: [] }
-      runnerFinished = performance.now()
-      ran = run.testModules.length
-
-      const after = new WorkingTree(root, ledger)
-      const afterState = captureState(root)
-      const stateChanged = afterState !== state
-      const interrupted = run.unhandledErrors.length > 0
-      // What a global setup loads is known only once it has run. This run's evidence is keyed by it, and
-      // the next check reads it before planning, so a change to any of those files owes every test.
-      if (!stateChanged && !interrupted) {
-        const observed = observedGlobalSetup(vitest.projects, root, setupInputs, unproven)
-        if (observed) {
-          ledger.writeGlobalSetupInputs(observed)
-          environment = environmentId(root, [...configInputs, ...setupFiles(observed)], directory)
+      // Work another live check is running now (the same test file on the same bytes, say a sibling
+      // worktree of this branch) is left for last: once that check is done, what it proved for these bytes
+      // needs no second run here. A claim only orders work; assessment decides what holds.
+      const works = new Map<string, string>()
+      const mine = new Map<string, Owed>()
+      const deferred = new Map<string, Owed>()
+      for (const [id, entry] of owed) {
+        const prior = evidence.get(id)
+        const files = prior ? Object.keys(prior.modules).sort() : [entry.test]
+        const bytes = files.map((file) => `${file}\0${tree.hash(file) ?? 'absent'}`).join('\0')
+        const work = sha1(
+          `${entry.specification.project.name}\0${entry.test}\0${environment}\0${bytes}`,
+        )
+        works.set(id, work.slice(0, 24))
+        if (!machine || machine.claim(work.slice(0, 24))) {
+          mine.set(id, entry)
+        } else {
+          deferred.set(id, entry)
         }
       }
       const finished = new Set<string>()
       const recorded = new Set<string>()
-      for (const module of run.testModules) {
-        const diagnostic = module.diagnostic()
-        workerTotalsMs.prepare += diagnostic.prepareDuration
-        workerTotalsMs.environment += diagnostic.environmentSetupDuration
-        workerTotalsMs.setup += diagnostic.setupDuration
-        workerTotalsMs.collect += diagnostic.collectDuration
-        workerTotalsMs.tests += diagnostic.duration
-        const test = toRelative(root, module.moduleId)
-        if (test === null) {
-          continue
-        }
-        const id = key(module.project.name, test)
-        finished.add(id)
-        const suspects = (owed.get(id)?.reasons ?? []).filter(
-          (reason) =>
-            reason.kind !== 'no-evidence' &&
-            reason.kind !== 'failed-last-run' &&
-            reason.kind !== 'unproven-last-run',
-        )
-        failures.push(...failuresOf(module, test, root, suspects))
-        if (interrupted) {
-          continue
-        }
-
-        const observation = observations.get(id)
-        if (!observation) {
-          unproven.push({
-            test,
-            reason: 'not observed: a VM pool or the V8 coverage provider ran it',
-          })
-          continue
-        }
-        const moduleState = module.state()
-        if (moduleState !== 'passed' && moduleState !== 'failed' && moduleState !== 'skipped') {
-          unproven.push({ test, reason: `did not finish (${moduleState})` })
-          continue
-        }
-        const { evidence: record, changedDuringRun } = buildEvidence({
-          root,
-          ledger,
-          tree: after,
-          project: module.project.name,
-          projectEnv: new Set(Object.keys(module.project.config.env ?? {})),
-          test,
-          observation,
-          module,
-          environment,
-          state: afterState,
-          startedAt: startRun,
-          previous: evidence.get(id),
-        })
-        if (changedDuringRun !== null) {
-          unproven.push({ test, reason: `${changedDuringRun} changed while it ran` })
-          continue
-        }
-        if (!stateChanged) {
-          ledger.write(record)
-          recorded.add(id)
+      let decided = true
+      // Proofs another check wrote for these bytes after this one planned. Only a record that differs from
+      // the one planning saw counts, so `--all` still reruns files whose own proof was already valid.
+      const planned = new Map([...owed.keys()].map((id) => [id, evidence.get(id)?.at]))
+      const takeShared = (batch: Map<string, Owed>) => {
+        let shared = 0
+        for (const id of [...batch.keys()]) {
+          const record = ledger.read(id)
+          if (!record || record.pending || record.outcome !== 'passed') {
+            continue
+          }
+          if (record.at === planned.get(id)) {
+            continue
+          }
+          if (assessor.assess(record).length > 0) {
+            assessor.forget(record)
+            continue
+          }
+          assessor.noteProof(record)
           evidence.set(id, record)
           current.set(id, record)
-          // The replaced proof stays usable for the bytes it was earned on; proofs for these bytes
-          // are superseded by what just ran on them.
-          const replaced = latest.get(id)
-          ledger.dropAlternates(id, (alternate) => assessor.assess(alternate).length === 0)
-          if (
-            replaced &&
-            replaced.outcome === 'passed' &&
-            !replaced.pending &&
-            assessor.assess(replaced).length > 0
-          ) {
-            ledger.keepAlternate(replaced)
+          owed.delete(id)
+          batch.delete(id)
+          shared++
+        }
+        machine?.noteSharedProofs(shared)
+      }
+      runnerStarted = performance.now()
+      // Another check may have finished this work between planning and claiming it.
+      if (machine) {
+        takeShared(mine)
+      }
+      await runBatch(mine)
+      machine?.releaseClaims()
+      if (machine && deferred.size > 0) {
+        await machine.waitForOthers(
+          [...deferred.keys()].map((id) => works.get(id)!),
+          CLAIM_WAIT_MS,
+        )
+        takeShared(deferred)
+        for (const id of deferred.keys()) {
+          machine.claim(works.get(id)!)
+        }
+        await runBatch(deferred)
+        machine.releaseClaims()
+      }
+      runnerFinished = performance.now()
+
+      // Runs one batch of owed files and records what it proved.
+      async function runBatch(batch: Map<string, Owed>) {
+        // Invalidate prior proofs before handing their specs to the worker. A crash or interrupted run
+        // leaves them owed, with their original baseline intact until a trustworthy result replaces it.
+        for (const id of batch.keys()) {
+          const previous = evidence.get(id)
+          if (previous && !previous.pending) {
+            const pending: Evidence = { ...previous, pending: true }
+            ledger.write(pending)
+            evidence.set(id, pending)
           }
         }
-      }
-      for (const [id, { test }] of owed) {
-        if (!finished.has(id)) {
-          unproven.push({ test, reason: 'did not run' })
+        const startRun = Date.now()
+        const run =
+          batch.size > 0
+            ? await vitest!.runTestSpecifications(
+                [...batch.values()].map((entry) => entry.specification),
+              )
+            : { testModules: [], unhandledErrors: [] }
+        ran += run.testModules.length
+
+        const after = new WorkingTree(root, ledger)
+        const afterState = captureState(root)
+        const stateChanged = afterState !== state
+        const interrupted = run.unhandledErrors.length > 0
+        // What a global setup loads is known only once it has run. This run's evidence is keyed by it, and
+        // the next check reads it before planning, so a change to any of those files owes every test.
+        if (!stateChanged && !interrupted) {
+          const observed = observedGlobalSetup(vitest!.projects, root, setupInputs, unproven)
+          if (observed) {
+            ledger.writeGlobalSetupInputs(observed)
+            environment = environmentId(root, [...configInputs, ...setupFiles(observed)], directory)
+          }
         }
+        for (const module of run.testModules) {
+          const diagnostic = module.diagnostic()
+          workerTotalsMs.prepare += diagnostic.prepareDuration
+          workerTotalsMs.environment += diagnostic.environmentSetupDuration
+          workerTotalsMs.setup += diagnostic.setupDuration
+          workerTotalsMs.collect += diagnostic.collectDuration
+          workerTotalsMs.tests += diagnostic.duration
+          const test = toRelative(root, module.moduleId)
+          if (test === null) {
+            continue
+          }
+          const id = key(module.project.name, test)
+          finished.add(id)
+          const suspects = (batch.get(id)?.reasons ?? []).filter(
+            (reason) =>
+              reason.kind !== 'no-evidence' &&
+              reason.kind !== 'failed-last-run' &&
+              reason.kind !== 'unproven-last-run',
+          )
+          failures.push(...failuresOf(module, test, root, suspects))
+          if (interrupted) {
+            continue
+          }
+
+          const observation = observations.get(id)
+          if (!observation) {
+            unproven.push({
+              test,
+              reason: 'not observed: a VM pool or the V8 coverage provider ran it',
+            })
+            continue
+          }
+          const moduleState = module.state()
+          if (moduleState !== 'passed' && moduleState !== 'failed' && moduleState !== 'skipped') {
+            unproven.push({ test, reason: `did not finish (${moduleState})` })
+            continue
+          }
+          const { evidence: record, changedDuringRun } = buildEvidence({
+            root,
+            ledger,
+            tree: after,
+            project: module.project.name,
+            projectEnv: new Set(Object.keys(module.project.config.env ?? {})),
+            test,
+            observation,
+            module,
+            environment,
+            state: afterState,
+            startedAt: startRun,
+            previous: evidence.get(id),
+          })
+          if (changedDuringRun !== null) {
+            unproven.push({ test, reason: `${changedDuringRun} changed while it ran` })
+            continue
+          }
+          if (!stateChanged) {
+            ledger.write(record)
+            recorded.add(id)
+            evidence.set(id, record)
+            current.set(id, record)
+            // The replaced proof stays usable for the bytes it was earned on; proofs for these bytes
+            // are superseded by what just ran on them.
+            const replaced = latest.get(id)
+            ledger.dropAlternates(id, (alternate) => assessor.assess(alternate).length === 0)
+            if (
+              replaced &&
+              replaced.outcome === 'passed' &&
+              !replaced.pending &&
+              assessor.assess(replaced).length > 0
+            ) {
+              ledger.keepAlternate(replaced)
+            }
+          }
+        }
+        for (const [id, { test }] of batch) {
+          if (!finished.has(id)) {
+            unproven.push({ test, reason: 'did not run' })
+          }
+        }
+        for (const error of run.unhandledErrors) {
+          unproven.push({
+            test: '(run)',
+            reason: `unhandled error: ${runnerErrorMessage(error).split('\n')[0]}`,
+          })
+        }
+        if (stateChanged) {
+          unproven.push({ test: '(run)', reason: 'working tree changed while Vitest ran' })
+        }
+        decided &&= !stateChanged && !interrupted
       }
-      for (const error of run.unhandledErrors) {
-        unproven.push({
-          test: '(run)',
-          reason: `unhandled error: ${runnerErrorMessage(error).split('\n')[0]}`,
-        })
-      }
-      if (stateChanged) {
-        unproven.push({ test: '(run)', reason: 'working tree changed while Vitest ran' })
-      }
+
       auditBundles({
         ledger,
         audited,
@@ -826,7 +899,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         recorded,
         evidence,
         bundleState,
-        decided: !stateChanged && !interrupted,
+        decided,
         unproven,
       })
     }

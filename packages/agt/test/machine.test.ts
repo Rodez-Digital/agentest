@@ -98,6 +98,47 @@ describe('sharing worker slots between checks', () => {
     tight.close()
   })
 
+  test('one check at a time holds a unit of work, and waiting ends when it lets go', async () => {
+    const { session } = machine(2)
+    const a = session(101)
+    const b = session(202)
+    expect(a.claim('work-1')).toBe(true)
+    expect(a.claim('work-1')).toBe(true)
+    expect(b.claim('work-1')).toBe(false)
+    expect(b.heldByOther('work-1')).toBe(true)
+    expect(b.claim('work-2')).toBe(true)
+
+    const waiting = b.waitForOthers(['work-1'], 5000)
+    expect(await waits(waiting)).toBe(true)
+    a.releaseClaims()
+    await waiting
+    expect(b.heldByOther('work-1')).toBe(false)
+    expect(b.report.claimWaitMs).toBeGreaterThan(0)
+    a.close()
+    b.close()
+  })
+
+  test('work claimed by a process that died is free to take', () => {
+    const { dir, session } = machine(1, new Set([999]))
+    const live = session(101)
+    writeFileSync(join(dir, 'claims', 'work-1.lock'), '999')
+    expect(live.heldByOther('work-1')).toBe(false)
+    expect(live.claim('work-1')).toBe(true)
+    live.close()
+  })
+
+  test('waiting for work gives up at the timeout', async () => {
+    const { session } = machine(1)
+    const a = session(101)
+    const b = session(202)
+    a.claim('work-1')
+    const waited = await b.waitForOthers(['work-1'], 50)
+    expect(waited).toBeGreaterThanOrEqual(50)
+    expect(b.heldByOther('work-1')).toBe(true)
+    a.close()
+    b.close()
+  })
+
   test('slots and requests of a process that died are free', async () => {
     const dead = new Set([999])
     const { dir, session, held } = machine(1, dead)

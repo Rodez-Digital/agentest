@@ -1,5 +1,13 @@
 import type { MemoryBudget } from './coordination.ts'
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { availableParallelism, freemem, homedir, totalmem } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -51,6 +59,10 @@ export interface MachineStats {
   peak: number
   /** Most other checks seen wanting slots at once. */
   sharedWith: number
+  /** Time spent waiting for other checks to finish work this one also owed. */
+  claimWaitMs?: number
+  /** Owed files another check proved for the same bytes while this one waited. */
+  sharedProofs?: number
 }
 
 export interface MachineSessionOptions extends MemoryBudget {
@@ -82,6 +94,7 @@ export class MachineSession {
   private readonly worker: number
   private readonly pollMs: number
   private readonly held = new Set<number>()
+  private readonly claims = new Set<string>()
   private waiting = 0
   private stats: MachineStats
 
@@ -97,10 +110,15 @@ export class MachineSession {
     this.stats = { slots: this.slots, waitedMs: 0, peak: 0, sharedWith: 0 }
     mkdirSync(join(this.dir, 'slots'), { recursive: true })
     mkdirSync(join(this.dir, 'wanting'), { recursive: true })
+    mkdirSync(join(this.dir, 'claims'), { recursive: true })
   }
 
   get report(): MachineStats {
     return { ...this.stats }
+  }
+
+  noteSharedProofs(count: number): void {
+    this.stats.sharedProofs = (this.stats.sharedProofs ?? 0) + count
   }
 
   /** Resolves when one more worker of this check may start; the returned function gives the slot back. */
@@ -127,12 +145,75 @@ export class MachineSession {
     }
   }
 
-  /** Gives back every slot and withdraws from the machine. Safe to call more than once. */
+  /** Gives back every slot and claim and withdraws from the machine. Safe to call more than once. */
   close(): void {
     for (const slot of [...this.held]) {
       this.give(slot)
     }
+    this.releaseClaims()
     this.markWanting(false)
+  }
+
+  /**
+   * Claims a unit of work (a test file on given bytes) for this check. False when another live check holds
+   * it: that one is running the same work now. A claim only orders work; the ledger decides what holds.
+   */
+  claim(work: string): boolean {
+    const path = this.claimPath(work)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        writeFileSync(path, String(this.pid), { flag: 'wx' })
+        this.claims.add(work)
+        return true
+      } catch {
+        const owner = readPid(path)
+        if (owner === this.pid) {
+          this.claims.add(work)
+          return true
+        }
+        if (owner === undefined ? ageMs(path) <= 5000 : this.alive(owner)) {
+          return false
+        }
+        rmSync(path, { force: true })
+      }
+    }
+    return false
+  }
+
+  /** Whether another live check still holds this work. */
+  heldByOther(work: string): boolean {
+    const path = this.claimPath(work)
+    const owner = readPid(path)
+    if (owner === undefined) {
+      return existsSync(path) && ageMs(path) <= 5000
+    }
+    return owner !== this.pid && this.alive(owner)
+  }
+
+  /** Resolves once no other live check holds any of `work`, or after `timeoutMs`. Returns the time waited. */
+  async waitForOthers(work: readonly string[], timeoutMs: number): Promise<number> {
+    const started = performance.now()
+    let delay = 20
+    while (work.some((unit) => this.heldByOther(unit)) && performance.now() - started < timeoutMs) {
+      await sleep(delay)
+      delay = Math.min(delay * 2, this.pollMs * 5)
+    }
+    const waited = performance.now() - started
+    this.stats.claimWaitMs = (this.stats.claimWaitMs ?? 0) + waited
+    return waited
+  }
+
+  releaseClaims(): void {
+    for (const work of this.claims) {
+      if (readPid(this.claimPath(work)) === this.pid) {
+        rmSync(this.claimPath(work), { force: true })
+      }
+    }
+    this.claims.clear()
+  }
+
+  private claimPath(work: string): string {
+    return join(this.dir, 'claims', `${work}.lock`)
   }
 
   private tryTake(): number | undefined {
