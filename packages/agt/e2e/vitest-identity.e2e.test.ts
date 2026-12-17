@@ -48,6 +48,15 @@ expect.extend({
 })
 `,
   )
+  // What `vitest run` sets for every test; nuxt, among others, behaves differently without it.
+  write(
+    'env.test.js',
+    `import { expect, test } from 'vitest'
+test('runs with the environment vitest run gives it', () => {
+  expect([process.env.NODE_ENV, process.env.VITEST, process.env.TEST]).toEqual(['test', 'true', 'true'])
+})
+`,
+  )
   write(
     'one.test.js',
     `import 'matchers'
@@ -65,11 +74,19 @@ afterAll(() => {
   rmSync(repo, { recursive: true, force: true })
 })
 
-test('a library in node_modules that extends expect from vitest extends the Vitest agt runs', () => {
+test('tests run as under vitest run: one Vitest, and its environment variables', () => {
   const result = spawnSync(process.execPath, [bin, 'check', '--json'], {
     cwd: repo,
     encoding: 'utf8',
-    env: { ...process.env, AGT_MACHINE_DIR: join(repo, '.git', 'agt-machine') },
+    // As from a shell: this e2e itself runs under Vitest, which already set these.
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(
+          ([name]) => !['NODE_ENV', 'VITEST', 'TEST'].includes(name),
+        ),
+      ),
+      AGT_MACHINE_DIR: join(repo, '.git', 'agt-machine'),
+    },
   })
   const verdict = JSON.parse(result.stdout)
   expect(verdict.failures).toEqual([])

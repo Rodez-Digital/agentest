@@ -569,6 +569,12 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
   // and tests that resolve paths from `process.cwd()` then fail or, worse, pass against other files.
   const invokedFrom = process.cwd()
   process.chdir(options.cwd)
+  // What `vitest run` sets before it creates Vite (cli-api.ts). Without it Vite fills in
+  // NODE_ENV=development, the pool hands that to every worker, and code that behaves differently under
+  // test (nuxt reports its diagnostics through `console` only when NODE_ENV is `test`) fails under agt alone.
+  process.env.TEST = 'true'
+  process.env.VITEST = 'true'
+  process.env.NODE_ENV ??= 'test'
 
   let vitest: Vitest | undefined
   let machine: MachineSession | undefined
