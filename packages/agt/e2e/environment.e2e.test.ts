@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
 // What a project's global setup loads is environment for that project's tests only, and a release bump of
-// `version` in the manifests owes no test. A manifest field Node reads still owes every test.
+// `version` and of the workspace's own dependency ranges owes no test. A manifest field Node reads still owes every test.
 const here = dirname(fileURLToPath(import.meta.url))
 const bin = resolve(here, '../bin/agt.mjs')
 let repo: string
@@ -59,7 +59,9 @@ beforeAll(() => {
     'a/a.test.js',
     "import { expect, test } from 'vitest'\ntest('a', () => expect(1).toBe(1))\n",
   )
-  write('b/package.json', manifest('b', '1.0.0'))
+  write('b/package.json', manifest('b', '1.0.0', ',"dependencies":{"a":"1.0.0"}'))
+  // A lockfile stands for what is installed, so a range it did not change installs nothing new.
+  write('package-lock.json', '{"lockfileVersion":3}\n')
   write(
     'b/b.test.js',
     "import { expect, test } from 'vitest'\ntest('b', () => expect(1).toBe(1))\n",
@@ -84,7 +86,7 @@ test('environment is scoped to the project, and manifests count only for what No
 
   for (const name of ['', 'a/', 'b/']) {
     const path = `${name}package.json`
-    write(path, readFileSync(join(repo, path), 'utf8').replace('1.0.0', '1.0.1'))
+    write(path, readFileSync(join(repo, path), 'utf8').replaceAll('1.0.0', '1.0.1'))
   }
   expect(check().verdict.tests).toMatchObject({ ran: 0, reused: 2 })
 

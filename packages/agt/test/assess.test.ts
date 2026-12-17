@@ -499,5 +499,13 @@ describe('a manifest as environment', () => {
     expect(of({ name: 'p', type: 'module' })).not.toEqual(of({ name: 'p', type: 'commonjs' }))
     expect(of({ name: 'p', exports: './a.js' })).not.toEqual(of({ name: 'p', exports: './b.js' }))
     expect(manifestForEnvironment(Buffer.from('not json'))).toEqual(Buffer.from('not json'))
+    // Dependency ranges count unless a lockfile stands for them.
+    const ranged = (range: string, locked: boolean) =>
+      manifestForEnvironment(
+        Buffer.from(JSON.stringify({ name: 'p', dependencies: { q: range } })),
+        locked,
+      )
+    expect(ranged('1.0.0', true)).toEqual(ranged('1.0.1', true))
+    expect(ranged('1.0.0', false)).not.toEqual(ranged('1.0.1', false))
   })
 })

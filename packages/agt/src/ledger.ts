@@ -133,13 +133,33 @@ const MANIFEST_METADATA = [
   'files',
 ]
 
-/** What of a manifest's bytes the environment depends on: all of it unless it parses as an object. */
-export function manifestForEnvironment(bytes: Buffer): Buffer | string {
+/**
+ * Dependency ranges decide what an install puts in `node_modules`, which no hash here reads: the lockfile
+ * stands for it. With a lockfile, a range that changes while the lockfile does not (a release bumping the
+ * workspace's own packages) installs nothing new. Without one, the ranges are all there is.
+ */
+const MANIFEST_DEPENDENCIES = [
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'peerDependenciesMeta',
+  'optionalDependencies',
+]
+
+const LOCKFILE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock)$/
+
+/**
+ * What of a manifest's bytes the environment depends on: all of it unless it parses as an object.
+ * `locked`: the repository has a lockfile, which then stands for the dependency ranges.
+ */
+export function manifestForEnvironment(bytes: Buffer, locked = false): Buffer | string {
   try {
     const json: unknown = JSON.parse(bytes.toString('utf8'))
     if (json && typeof json === 'object' && !Array.isArray(json)) {
       const fields = json as Record<string, unknown>
-      for (const field of MANIFEST_METADATA) {
+      for (const field of locked
+        ? [...MANIFEST_METADATA, ...MANIFEST_DEPENDENCIES]
+        : MANIFEST_METADATA) {
         delete fields[field]
       }
       return `manifest:${JSON.stringify(fields)}`
@@ -173,12 +193,15 @@ export function environmentId(
     `observer-v3 proof-v2 env-v2 ${process.version} ${process.platform} ${process.arch} ${directory}`,
   )
   const whole = new Set(extraFiles)
+  const locked = listed.some((path) => LOCKFILE.test(path))
   for (const path of [...new Set([...listed, ...extraFiles])].sort()) {
     hash.update(path)
     try {
       // `resolve`, not `join`: an extra input outside the repository arrives as an absolute path.
       const bytes = readFileSync(resolve(root, path))
-      hash.update(!whole.has(path) && MANIFEST.test(path) ? manifestForEnvironment(bytes) : bytes)
+      hash.update(
+        !whole.has(path) && MANIFEST.test(path) ? manifestForEnvironment(bytes, locked) : bytes,
+      )
     } catch {
       hash.update('\0absent')
     }
