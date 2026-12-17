@@ -488,3 +488,16 @@ describe('evidence that arrives after planning (another check proved it)', () =>
     expect(assessor.assess(shared).map((reason) => reason.kind)).toEqual(['dependency-path'])
   })
 })
+
+describe('a manifest as environment', () => {
+  test('ignores what neither Node nor Vite reads, keeps the rest', async () => {
+    const { manifestForEnvironment } = await import('../src/ledger.ts')
+    const of = (json: object) => manifestForEnvironment(Buffer.from(JSON.stringify(json)))
+    expect(of({ name: 'p', version: '1.0.0', scripts: { t: 'x' } })).toEqual(
+      of({ name: 'p', version: '2.0.0' }),
+    )
+    expect(of({ name: 'p', type: 'module' })).not.toEqual(of({ name: 'p', type: 'commonjs' }))
+    expect(of({ name: 'p', exports: './a.js' })).not.toEqual(of({ name: 'p', exports: './b.js' }))
+    expect(manifestForEnvironment(Buffer.from('not json'))).toEqual(Buffer.from('not json'))
+  })
+})

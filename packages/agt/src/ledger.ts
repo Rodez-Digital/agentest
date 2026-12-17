@@ -105,28 +105,80 @@ export function captureState(root: string): string {
 const GLOBAL_INPUT =
   /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|\.npmrc|\.nvmrc|\.node-version|(?:ts|js)config[^/]*\.json|\.env[^/]*|(?:vitest|vite)\.(?:config|workspace)\.[^/]+)$/
 
+/** Vite writes a bundled config next to the config while loading it, and deletes it once loaded. */
+const BUNDLED_CONFIG = /\.timestamp-[^/]*$/
+
+const MANIFEST = /(?:^|\/)package\.json$/
+
+/**
+ * Fields of a package manifest that neither Node nor Vite reads to resolve or run a module: release commits
+ * bump `version` in every package, and that alone must not owe every test. Code that reads one of them does
+ * so through an observed import or file read, or through a config or global setup that loads the manifest;
+ * those inputs are hashed whole.
+ */
+const MANIFEST_METADATA = [
+  'version',
+  'description',
+  'keywords',
+  'author',
+  'contributors',
+  'maintainers',
+  'license',
+  'repository',
+  'homepage',
+  'bugs',
+  'funding',
+  'scripts',
+  'publishConfig',
+  'files',
+]
+
+/** What of a manifest's bytes the environment depends on: all of it unless it parses as an object. */
+export function manifestForEnvironment(bytes: Buffer): Buffer | string {
+  try {
+    const json: unknown = JSON.parse(bytes.toString('utf8'))
+    if (json && typeof json === 'object' && !Array.isArray(json)) {
+      const fields = json as Record<string, unknown>
+      for (const field of MANIFEST_METADATA) {
+        delete fields[field]
+      }
+      return `manifest:${JSON.stringify(fields)}`
+    }
+  } catch {}
+  return bytes
+}
+
+/** The repository's files that are environment for every test: lockfiles, manifests, configs. */
+export function environmentFiles(root: string): string[] {
+  return git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
+    .split('\0')
+    .filter((path) => GLOBAL_INPUT.test(path) && !BUNDLED_CONFIG.test(path))
+}
+
 /**
  * Inputs no observation can see, because Vite reads them outside any worker or the test inherits them.
- * A change owes everything. The working directory is one: a test can pass from one directory and fail
- * from another.
+ * A change owes everything this environment covers. The working directory is one: a test can pass from one
+ * directory and fail from another. `extraFiles` are one project's own inputs (its global setup, the files
+ * its config loads) and are hashed whole, manifests included; `listed` is `environmentFiles(root)`, to read
+ * the listing once for many projects.
  */
 export function environmentId(
   root: string,
   extraFiles: readonly string[] = [],
   directory = '',
+  listed: readonly string[] = environmentFiles(root),
 ): string {
   // Older evidence could omit temp paths, unhandled errors or clock reads.
   const hash = createHash('sha1').update(
-    `observer-v3 proof-v2 ${process.version} ${process.platform} ${process.arch} ${directory}`,
+    `observer-v3 proof-v2 env-v2 ${process.version} ${process.platform} ${process.arch} ${directory}`,
   )
-  const projectFiles = git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
-    .split('\0')
-    .filter((path) => GLOBAL_INPUT.test(path))
-  for (const path of [...new Set([...projectFiles, ...extraFiles])].sort()) {
+  const whole = new Set(extraFiles)
+  for (const path of [...new Set([...listed, ...extraFiles])].sort()) {
     hash.update(path)
     try {
       // `resolve`, not `join`: an extra input outside the repository arrives as an absolute path.
-      hash.update(readFileSync(resolve(root, path)))
+      const bytes = readFileSync(resolve(root, path))
+      hash.update(!whole.has(path) && MANIFEST.test(path) ? manifestForEnvironment(bytes) : bytes)
     } catch {
       hash.update('\0absent')
     }

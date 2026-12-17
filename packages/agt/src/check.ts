@@ -19,7 +19,15 @@ import { Writable } from 'node:stream'
 import { Assessor, utcDay } from './assess.ts'
 import { withWorktreeLock, workerBudget } from './coordination.ts'
 import { impactResolver } from './impact-resolution.ts'
-import { captureState, environmentId, Ledger, openRepository, sha1, WorkingTree } from './ledger.ts'
+import {
+  captureState,
+  environmentFiles,
+  environmentId,
+  Ledger,
+  openRepository,
+  sha1,
+  WorkingTree,
+} from './ledger.ts'
 import { MachineSession } from './machine.ts'
 import { checkPlaywright } from './playwright.ts'
 import {
@@ -608,28 +616,37 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
 
     const state = captureState(root)
     const setupFinished = performance.now()
-    const configInputs = vitest.projects
-      .flatMap((project) => [
-        ...project.config.globalSetup,
-        ...(project.vite.config.configFileDependencies ?? []),
-      ])
-      .map((path) => toRelative(root, path))
-      .filter((path) => path !== null) as string[]
-    // Vite loads these into `import.meta.env` in the main process, so no worker observes the read, and they
-    // are usually ignored by Git (`.env.local`), so the repository listing misses them too.
-    configInputs.push(
-      ...vitest.projects
-        .flatMap((project) => viteEnvFiles(project.vite.config))
-        .map((path) => toRelative(root, path) ?? path.replaceAll('\\', '/')),
+    // Each project's own inputs: what its config loads and its global setup. A change to one owes that
+    // project's tests, not every project's (a codegen global setup in one package used to owe the repository).
+    const configInputs = new Map(
+      vitest.projects.map((project) => [
+        project.name,
+        [
+          ...[...project.config.globalSetup, ...(project.vite.config.configFileDependencies ?? [])]
+            .map((path) => toRelative(root, path))
+            .filter((path) => path !== null),
+          // Vite loads these into `import.meta.env` in the main process, so no worker observes the read, and
+          // they are usually ignored by Git (`.env.local`), so the repository listing misses them too.
+          ...viteEnvFiles(project.vite.config).map(
+            (path) => toRelative(root, path) ?? path.replaceAll('\\', '/'),
+          ),
+        ] as string[],
+      ]),
     )
     const directory = toRelative(root, options.cwd) ?? options.cwd
-    const projectNames = new Set(vitest.projects.map((project) => project.name))
-    const setupFiles = (inputs: Record<string, string[]>) =>
-      Object.entries(inputs)
-        .filter(([name]) => projectNames.has(name))
-        .flatMap(([, files]) => files)
+    // The listing is read on each call, as the tree stands then, and shared by every project.
+    const environmentsFor = (setupInputs: Record<string, string[]>) => {
+      const listed = environmentFiles(root)
+      return new Map(
+        [...configInputs].map(([project, inputs]) => [
+          project,
+          environmentId(root, [...inputs, ...(setupInputs[project] ?? [])], directory, listed),
+        ]),
+      )
+    }
     const setupInputs = ledger.readGlobalSetupInputs()
-    let environment = environmentId(root, [...configInputs, ...setupFiles(setupInputs)], directory)
+    let environments = environmentsFor(setupInputs)
+    const environmentOf = (project: string) => environments.get(project) ?? 'env_unknown-project'
 
     const specifications = await vitest.globTestSpecifications()
     const projects = new Map(vitest.projects.map((project) => [project.name, project]))
@@ -643,7 +660,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         impactResolver(root, project.vite.config.resolve),
       ]),
     )
-    const assessor = new Assessor(tree, environment, state, allModules, (project) =>
+    const assessor = new Assessor(tree, environmentOf, state, allModules, (project) =>
       resolvers.get(project),
     )
     const bundleStates = new Map<string, BundleState | undefined>()
@@ -713,7 +730,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         const files = prior ? Object.keys(prior.modules).sort() : [entry.test]
         const bytes = files.map((file) => `${file}\0${tree.hash(file) ?? 'absent'}`).join('\0')
         const work = sha1(
-          `${entry.specification.project.name}\0${entry.test}\0${environment}\0${bytes}`,
+          `${entry.specification.project.name}\0${entry.test}\0${environmentOf(entry.specification.project.name)}\0${bytes}`,
         )
         works.set(id, work.slice(0, 24))
         if (!machine || machine.claim(work.slice(0, 24))) {
@@ -732,11 +749,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         // The other check keys its proofs by the environment it saw after its global setup ran, which it
         // stores in the ledger. A check starting now would read those inputs and hash them from this tree;
         // a proof keyed by that hash holds here as much as for that next check.
-        const observedEnvironment = environmentId(
-          root,
-          [...configInputs, ...setupFiles(ledger.readGlobalSetupInputs())],
-          directory,
-        )
+        const observedEnvironments = environmentsFor(ledger.readGlobalSetupInputs())
         let shared = 0
         for (const id of [...batch.keys()]) {
           const record = ledger.read(id)
@@ -747,6 +760,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
           if (record.at === planned.get(id)) {
             continue
           }
+          const observedEnvironment = observedEnvironments.get(record.project)
           const environmentNow =
             record.environment === observedEnvironment ? observedEnvironment : undefined
           assessor.include(Object.keys(record.modules))
@@ -788,7 +802,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
             test: toRelative(root, module.moduleId)!,
             observation,
             module,
-            environment,
+            environment: environmentOf(module.project.name),
             state,
             startedAt: batchStartedAt,
             previous: evidence.get(id),
@@ -907,7 +921,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
           const observed = observedGlobalSetup(vitest!.projects, root, setupInputs, unproven)
           if (observed) {
             ledger.writeGlobalSetupInputs(observed)
-            environment = environmentId(root, [...configInputs, ...setupFiles(observed)], directory)
+            environments = environmentsFor(observed)
           }
         }
         for (const module of modules) {
@@ -956,7 +970,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
             test,
             observation,
             module,
-            environment,
+            environment: environmentOf(module.project.name),
             state: afterState,
             startedAt: startRun,
             previous: evidence.get(id),

@@ -89,7 +89,8 @@ export class Assessor {
 
   constructor(
     private tree: TreeView,
-    private environment: string,
+    /** The environment proofs must have been earned in, per project or the same for all. */
+    private environment: string | ((project: string) => string),
     private state: string,
     /** Every module any evidence loaded: a changed binding can be used in any of them. */
     private allModules: readonly string[],
@@ -113,7 +114,12 @@ export class Assessor {
   }
 
   /** `environment` overrides the one this check planned with (see check.ts, proofs another check wrote). */
-  assess(evidence: Evidence, environment = this.environment): Reason[] {
+  assess(
+    evidence: Evidence,
+    environment = typeof this.environment === 'string'
+      ? this.environment
+      : this.environment(evidence.project),
+  ): Reason[] {
     if (evidence.environment !== environment) {
       return [{ kind: 'environment-changed' }]
     }
