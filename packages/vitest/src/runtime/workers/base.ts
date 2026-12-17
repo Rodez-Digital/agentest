@@ -17,6 +17,7 @@ import { startVitestModuleRunner } from '../moduleRunner/startVitestModuleRunner
 import { run } from '../runBaseTests'
 import { setupEnv } from '../setup-common'
 import { getSafeWorkerState, provideWorkerState } from '../utils'
+import { resolveVitestFromItself } from './vitestIdentity'
 
 let _moduleRunner: TestModuleRunner
 
@@ -88,6 +89,7 @@ function recordNativeImport(url: string, parentURL: string): void {
 export async function setupBaseEnvironment(
   context: WorkerSetupContext,
 ): Promise<() => Promise<void>> {
+  resolveVitestFromItself()
   if (context.config.experimental.viteModuleRunner === false) {
     const { setupNodeLoaderHooks } = await import('./native')
     const recordDependencies = context.config.experimental.recordDependencies
