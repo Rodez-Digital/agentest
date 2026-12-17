@@ -1200,6 +1200,7 @@ async function checkSuites(
     machine: verdicts.find((verdict) => verdict.machine)?.machine,
   })
   verdict.omittedFailures += verdicts.reduce((sum, item) => sum + item.omittedFailures, 0)
+  verdict.failingFiles = [...new Set(verdicts.flatMap((item) => item.failingFiles))].sort()
   verdict.suites = summaries
   const artifacts = verdicts.flatMap((item) => item.artifacts ?? [])
   if (artifacts.length) {

@@ -119,13 +119,16 @@ describe('verdict', () => {
   })
 
   test('a cap never hides a cause behind copies of another', () => {
-    const copies = Array.from({ length: MAX_FAILURES + 5 }, (_, i) =>
-      failure(`expected ${i} to be 1`),
-    )
+    const copies = Array.from({ length: MAX_FAILURES + 5 }, (_, i) => ({
+      ...failure(`expected ${i} to be 1`),
+      testFile: `copy-${String(i).padStart(2, '0')}.test.ts`,
+    }))
     const verdict = verdictOf({ failures: [...copies, failure('database refused')] })
     expect(verdict.failures).toHaveLength(MAX_FAILURES)
     expect(verdict.failures.map((item) => item.message)).toContain('database refused')
     expect(verdict.omittedFailures).toBe(6)
+    // The cap is for reading; every failing file is still listed.
+    expect(verdict.failingFiles).toEqual(['a.test.ts', ...copies.map((item) => item.testFile)])
   })
 
   test('groups by shape, so differing values are one cause', () => {

@@ -12,6 +12,7 @@ function verdict(extra: Partial<Verdict>): Verdict {
     tests: { total: 2, ran: 1, reused: 1 },
     failures: [],
     omittedFailures: 0,
+    failingFiles: [],
     weakened: [],
     unproven: [],
     workers: 1,

@@ -139,6 +139,11 @@ export interface Verdict {
   failures: Failure[]
   /** Failures left out so the answer stays short; the ledger has them. */
   omittedFailures: number
+  /**
+   * Every test file with a failure, `failures` capped or not: what a script or another agent needs to
+   * compare runs, one line per file.
+   */
+  failingFiles: string[]
   weakened: Weakening[]
   unproven: { test: string; reason: string }[]
   /** Workers the run used, after the memory budget. */

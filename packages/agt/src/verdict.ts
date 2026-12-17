@@ -106,6 +106,7 @@ export function buildVerdict(input: {
     tests: { total: input.total, ran: input.ran, reused: input.reused },
     failures: shown,
     omittedFailures: failures.length - shown.length,
+    failingFiles: [...new Set(failures.map((failure) => failure.testFile))].sort(),
     weakened,
     unproven,
     workers: input.workers,
