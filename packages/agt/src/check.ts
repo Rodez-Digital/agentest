@@ -786,7 +786,12 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
                 [...batch.values()].map((entry) => entry.specification),
               )
             : { testModules: [], unhandledErrors: [] }
-        ran += run.testModules.length
+        // Vitest reports every module this instance has run, earlier batches included: keep this batch's.
+        const modules = run.testModules.filter((module) => {
+          const test = toRelative(root, module.moduleId)
+          return test !== null && batch.has(key(module.project.name, test))
+        })
+        ran += modules.length
 
         const after = new WorkingTree(root, ledger)
         const afterState = captureState(root)
@@ -801,7 +806,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
             environment = environmentId(root, [...configInputs, ...setupFiles(observed)], directory)
           }
         }
-        for (const module of run.testModules) {
+        for (const module of modules) {
           const diagnostic = module.diagnostic()
           workerTotalsMs.prepare += diagnostic.prepareDuration
           workerTotalsMs.environment += diagnostic.environmentSetupDuration

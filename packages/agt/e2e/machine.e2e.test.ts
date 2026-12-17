@@ -166,6 +166,39 @@ test('agents on the same bytes run each test file once between them, and both ge
   )
 })
 
+test('a check that runs its own work and then work it waited for counts and reports each file once', async () => {
+  // Each agent has one file of its own (probe-0 differs) and five it shares with the other, one of which
+  // fails: a failed proof is never shared, so whoever waited for it runs it in a second batch.
+  rmSync(join(repo, '.git', 'agt'), { recursive: true, force: true })
+  setBytes(false)
+  const pair = worktrees.slice(0, 2)
+  pair.forEach((cwd, index) => {
+    appendFileSync(join(cwd, 'probe-0.test.mjs'), `// agent ${index}\n`)
+    writeFileSync(
+      join(cwd, 'probe-5.test.mjs'),
+      `import { expect, test } from 'vitest'\ntest('fails', async () => {\n  await new Promise((done) => setTimeout(done, 400))\n  expect(1).toBe(2)\n})\n`,
+    )
+  })
+  const probe = join(scratch, 'probe-batches')
+  mkdirSync(probe, { recursive: true })
+  const env = {
+    AGT_MACHINE_DIR: join(scratch, 'machine-batches'),
+    AGT_MACHINE_WORKERS: '12',
+    AGT_E2E_PROBE: probe,
+  }
+  const verdicts = await Promise.all(pair.map((cwd) => run(cwd, env, 'check', '--json')))
+  setBytes(false)
+  for (const verdict of verdicts) {
+    expect(verdict.verdict).toBe('failing')
+    expect(verdict.tests.ran).toBeLessThanOrEqual(verdict.tests.total)
+    expect(
+      verdict.failures.filter(
+        (failure: { testFile: string }) => failure.testFile === 'probe-5.test.mjs',
+      ),
+    ).toHaveLength(1)
+  }
+})
+
 test('control: without the shared machine directory, the same two agents both run everything', async () => {
   rmSync(join(repo, '.git', 'agt'), { recursive: true, force: true })
   setBytes(false)
