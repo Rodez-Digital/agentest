@@ -726,6 +726,14 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
       // the one planning saw counts, so `--all` still reruns files whose own proof was already valid.
       const planned = new Map([...owed.keys()].map((id) => [id, evidence.get(id)?.at]))
       const takeShared = (batch: Map<string, Owed>) => {
+        // The other check keys its proofs by the environment it saw after its global setup ran, which it
+        // stores in the ledger. A check starting now would read those inputs and hash them from this tree;
+        // a proof keyed by that hash holds here as much as for that next check.
+        const observedEnvironment = environmentId(
+          root,
+          [...configInputs, ...setupFiles(ledger.readGlobalSetupInputs())],
+          directory,
+        )
         let shared = 0
         for (const id of [...batch.keys()]) {
           const record = ledger.read(id)
@@ -735,7 +743,9 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
           if (record.at === planned.get(id)) {
             continue
           }
-          if (assessor.assess(record).length > 0) {
+          const environmentNow =
+            record.environment === observedEnvironment ? observedEnvironment : undefined
+          if (assessor.assess(record, environmentNow).length > 0) {
             assessor.forget(record)
             continue
           }

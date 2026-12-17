@@ -258,6 +258,52 @@ test('a waiting agent runs a file the other noted as failing at once, not after 
   expect(Math.max(...fails)).toBeLessThan(at('slow', 'end')[0])
 })
 
+test('with a global setup, the waiting agent still reuses what the other proved for these bytes', async () => {
+  // The other check keys its proofs by what its global setup loaded, known only after it ran; the waiter
+  // planned before that. On a fresh ledger the two environments differ unless the waiter recomputes.
+  rmSync(join(repo, '.git', 'agt'), { recursive: true, force: true })
+  setBytes(false)
+  const pair = worktrees.slice(0, 2)
+  for (const cwd of pair) {
+    writeFileSync(join(cwd, 'setup-data.txt'), 'seed\n')
+    writeFileSync(
+      join(cwd, 'global-setup.mjs'),
+      `import { readFileSync } from 'node:fs'\nexport default function setup() {\n  readFileSync(new URL('./setup-data.txt', import.meta.url), 'utf8')\n}\n`,
+    )
+    writeFileSync(
+      join(cwd, 'vitest.config.mjs'),
+      `export default { test: { globalSetup: ['./global-setup.mjs'] } }\n`,
+    )
+  }
+  const probe = join(scratch, 'probe-setup')
+  mkdirSync(probe, { recursive: true })
+  const machineDir = join(scratch, 'machine-setup')
+  const env = { AGT_MACHINE_DIR: machineDir, AGT_MACHINE_WORKERS: '12', AGT_E2E_PROBE: probe }
+  const first = run(pair[0], env, 'check', '--json')
+  const claims = join(machineDir, 'claims')
+  for (let tries = 0; tries < 600; tries++) {
+    if (
+      existsSync(claims) &&
+      readdirSync(claims).filter((name) => name.endsWith('.lock')).length === FILES
+    ) {
+      break
+    }
+    await new Promise((done) => setTimeout(done, 50))
+  }
+  const second = run(pair[1], env, 'check', '--json')
+  const verdicts = await Promise.all([first, second])
+  for (const cwd of pair) {
+    rmSync(join(cwd, 'setup-data.txt'))
+    rmSync(join(cwd, 'global-setup.mjs'))
+  }
+  setBytes(false)
+
+  const executions = readFileSync(join(probe, 'running.log'), 'utf8').trim().split('\n').length
+  expect(verdicts.map((verdict) => verdict.verdict)).toEqual(['proven', 'proven'])
+  expect(verdicts[1].machine.sharedProofs).toBe(FILES)
+  expect(executions).toBe(FILES)
+})
+
 test('control: without the shared machine directory, the same two agents both run everything', async () => {
   rmSync(join(repo, '.git', 'agt'), { recursive: true, force: true })
   setBytes(false)

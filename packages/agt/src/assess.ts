@@ -96,8 +96,9 @@ export class Assessor {
     private resolveForProject: (project: string) => ImpactResolver | undefined = () => undefined,
   ) {}
 
-  assess(evidence: Evidence): Reason[] {
-    if (evidence.environment !== this.environment) {
+  /** `environment` overrides the one this check planned with (see check.ts, proofs another check wrote). */
+  assess(evidence: Evidence, environment = this.environment): Reason[] {
+    if (evidence.environment !== environment) {
       return [{ kind: 'environment-changed' }]
     }
 
