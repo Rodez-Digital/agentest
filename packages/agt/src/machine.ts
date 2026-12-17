@@ -64,6 +64,11 @@ export interface MachineStats {
   claimWaitMs?: number
   /** Owed files another check proved for the same bytes while this one waited. */
   sharedProofs?: number
+  /**
+   * Why proofs another check wrote were not taken, by reason: `none`/`pending`/`failed` (nothing usable in the
+   * ledger) or `assess:<kind>` (it does not hold for these bytes, with the assessment's first reason).
+   */
+  sharedRefused?: Record<string, number>
 }
 
 export interface MachineSessionOptions extends MemoryBudget {
@@ -115,11 +120,19 @@ export class MachineSession {
   }
 
   get report(): MachineStats {
-    return { ...this.stats }
+    return {
+      ...this.stats,
+      ...(this.stats.sharedRefused && { sharedRefused: { ...this.stats.sharedRefused } }),
+    }
   }
 
   noteSharedProofs(count: number): void {
     this.stats.sharedProofs = (this.stats.sharedProofs ?? 0) + count
+  }
+
+  noteSharedRefused(reason: string): void {
+    const refused = (this.stats.sharedRefused ??= {})
+    refused[reason] = (refused[reason] ?? 0) + 1
   }
 
   /** Resolves when one more worker of this check may start; the returned function gives the slot back. */

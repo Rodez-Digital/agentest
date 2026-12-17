@@ -741,6 +741,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         for (const id of [...batch.keys()]) {
           const record = ledger.read(id)
           if (!record || record.pending || record.outcome !== 'passed') {
+            machine?.noteSharedRefused(!record ? 'none' : record.pending ? 'pending' : 'failed')
             continue
           }
           if (record.at === planned.get(id)) {
@@ -749,7 +750,9 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
           const environmentNow =
             record.environment === observedEnvironment ? observedEnvironment : undefined
           assessor.include(Object.keys(record.modules))
-          if (assessor.assess(record, environmentNow).length > 0) {
+          const reasons = assessor.assess(record, environmentNow)
+          if (reasons.length > 0) {
+            machine?.noteSharedRefused(`assess:${reasons[0]!.kind}`)
             assessor.forget(record)
             continue
           }
