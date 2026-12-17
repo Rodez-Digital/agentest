@@ -10,6 +10,8 @@ export interface MemoryBudget {
   reserveGb?: number
   /** What one worker costs. Workers that import a whole app can cost more. */
   workerGb?: number
+  /** Workers for every agt check on this machine together. Sized from cores and memory when absent. */
+  machineWorkers?: number
 }
 
 /**
@@ -22,7 +24,7 @@ export function workerBudget(configured: number, budget: MemoryBudget, free = fr
   return Math.max(1, Math.min(configured, Math.floor((free - reserve) / worker)))
 }
 
-function isAlive(pid: number): boolean {
+export function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true
@@ -31,7 +33,8 @@ function isAlive(pid: number): boolean {
   }
 }
 
-function tryLock(path: string): boolean {
+/** Takes `path` for this process if it is free or its owner died. Never blocks. */
+export function tryLock(path: string): boolean {
   try {
     writeFileSync(path, String(process.pid), { flag: 'wx' })
     return true

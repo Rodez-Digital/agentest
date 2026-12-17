@@ -146,6 +146,16 @@ export interface Verdict {
   /** Time spent waiting for another session's check on this worktree. */
   waitedMs: number
   durationMs: number
+  /** This check's share of the machine's worker slots, shared with every agt check on it. */
+  machine?: {
+    slots: number
+    /** Workers' time waiting for a slot, summed. */
+    waitedMs: number
+    /** Most slots held at once. */
+    peak: number
+    /** Most other checks seen wanting slots at once. */
+    sharedWith: number
+  }
   /** Runner artifacts retained for diagnosis. */
   artifacts?: string[]
   suites?: SuiteSummary[]

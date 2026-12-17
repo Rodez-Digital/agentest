@@ -47,6 +47,7 @@ export function createPool(ctx: Vitest): ProcessPool {
       distPath: ctx.distPath,
       teardownTimeout: ctx.config.teardownTimeout,
       state: ctx.state,
+      gate: () => ctx._workerGate,
     },
     ctx.logger,
   )

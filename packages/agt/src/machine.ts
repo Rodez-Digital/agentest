@@ -1,0 +1,256 @@
+import type { MemoryBudget } from './coordination.ts'
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { availableParallelism, freemem, homedir, totalmem } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { isAlive } from './coordination.ts'
+
+const GIGABYTE = 1024 ** 3
+
+/**
+ * Where every agt process on this machine meets. Entries hold their owner's PID; an entry whose owner died is
+ * free, so nothing has to be started, stopped or cleaned up.
+ */
+export function machineDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform = process.platform,
+): string {
+  if (env.AGT_MACHINE_DIR) {
+    return env.AGT_MACHINE_DIR
+  }
+  if (platform === 'win32') {
+    return join(env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'agt', 'machine')
+  }
+  return join(env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state'), 'agt', 'machine')
+}
+
+/** Workers for all checks on the machine together: a core left for the agents, memory left for the rest. */
+export function machineSlots(
+  budget: MemoryBudget,
+  env: NodeJS.ProcessEnv = process.env,
+  machine = { cores: availableParallelism(), memory: totalmem() },
+): number {
+  const fromEnv = Number(env.AGT_MACHINE_WORKERS)
+  if (Number.isInteger(fromEnv) && fromEnv > 0) {
+    return fromEnv
+  }
+  if (budget.machineWorkers !== undefined) {
+    return Math.max(1, Math.floor(budget.machineWorkers))
+  }
+  const reserve = (budget.reserveGb ?? 4) * GIGABYTE
+  const worker = (budget.workerGb ?? 2) * GIGABYTE
+  return Math.max(1, Math.min(machine.cores - 1, Math.floor((machine.memory - reserve) / worker)))
+}
+
+export interface MachineStats {
+  /** Slots on the machine. */
+  slots: number
+  /** Time this check's workers spent waiting for a slot, summed. */
+  waitedMs: number
+  /** Most slots this check held at once. */
+  peak: number
+  /** Most other checks seen wanting slots at once. */
+  sharedWith: number
+}
+
+export interface MachineSessionOptions extends MemoryBudget {
+  dir?: string
+  slots?: number
+  /** For tests: who this session is and how the machine looks. */
+  pid?: number
+  alive?: (pid: number) => boolean
+  freeMemory?: () => number
+  pollMs?: number
+}
+
+/**
+ * One check's share of the machine's worker slots. A slot is `slots/<k>.lock` holding the PID; workers ask
+ * for one before they start and give it back when their file finishes, so the budget holds live across every
+ * check, not once per check.
+ *
+ * Fair share: while other checks want slots, a check holds at most its share of them; its first slot is
+ * always granted as soon as one frees, so no check starves. Beyond the first, a slot is taken only while free
+ * memory stays above the reserve plus one worker. Running workers are never stopped.
+ */
+export class MachineSession {
+  readonly slots: number
+  private readonly dir: string
+  private readonly pid: number
+  private readonly alive: (pid: number) => boolean
+  private readonly freeMemory: () => number
+  private readonly reserve: number
+  private readonly worker: number
+  private readonly pollMs: number
+  private readonly held = new Set<number>()
+  private waiting = 0
+  private stats: MachineStats
+
+  constructor(options: MachineSessionOptions = {}) {
+    this.dir = options.dir ?? machineDir()
+    this.slots = options.slots ?? machineSlots(options)
+    this.pid = options.pid ?? process.pid
+    this.alive = options.alive ?? isAlive
+    this.freeMemory = options.freeMemory ?? freemem
+    this.reserve = (options.reserveGb ?? 4) * GIGABYTE
+    this.worker = (options.workerGb ?? 2) * GIGABYTE
+    this.pollMs = options.pollMs ?? 100
+    this.stats = { slots: this.slots, waitedMs: 0, peak: 0, sharedWith: 0 }
+    mkdirSync(join(this.dir, 'slots'), { recursive: true })
+    mkdirSync(join(this.dir, 'wanting'), { recursive: true })
+  }
+
+  get report(): MachineStats {
+    return { ...this.stats }
+  }
+
+  /** Resolves when one more worker of this check may start; the returned function gives the slot back. */
+  async acquire(): Promise<() => void> {
+    const started = performance.now()
+    let delay = 10
+    this.waiting++
+    try {
+      for (;;) {
+        const slot = this.tryTake()
+        if (slot !== undefined) {
+          this.stats.waitedMs += performance.now() - started
+          return () => this.give(slot)
+        }
+        this.markWanting(true)
+        await sleep(delay)
+        delay = Math.min(delay * 2, this.pollMs)
+      }
+    } finally {
+      this.waiting--
+      if (this.waiting === 0) {
+        this.markWanting(false)
+      }
+    }
+  }
+
+  /** Gives back every slot and withdraws from the machine. Safe to call more than once. */
+  close(): void {
+    for (const slot of [...this.held]) {
+      this.give(slot)
+    }
+    this.markWanting(false)
+  }
+
+  private tryTake(): number | undefined {
+    const owners = this.owners()
+    const others = new Set(
+      [...owners.values(), ...this.wanting()].filter((pid) => pid !== this.pid),
+    )
+    this.stats.sharedWith = Math.max(this.stats.sharedWith, others.size)
+    if (this.held.size > 0) {
+      const share = Math.ceil(this.slots / (others.size + 1))
+      if (this.held.size >= share) {
+        return undefined
+      }
+      if (this.freeMemory() - this.reserve < this.worker) {
+        return undefined
+      }
+    }
+    for (let slot = 0; slot < this.slots; slot++) {
+      if (!owners.has(slot) && this.take(slot)) {
+        this.held.add(slot)
+        this.stats.peak = Math.max(this.stats.peak, this.held.size)
+        return slot
+      }
+    }
+    return undefined
+  }
+
+  private give(slot: number): void {
+    if (this.held.delete(slot)) {
+      rmSync(this.slotPath(slot), { force: true })
+    }
+  }
+
+  private slotPath(slot: number): string {
+    return join(this.dir, 'slots', `${slot}.lock`)
+  }
+
+  /** Live owners of slots in range, by slot. Clears slots whose owner died. */
+  private owners(): Map<number, number> {
+    const owners = new Map<number, number>()
+    for (const name of safeList(join(this.dir, 'slots'))) {
+      const slot = Number.parseInt(name, 10)
+      if (!Number.isInteger(slot) || slot < 0 || slot >= this.slots) {
+        continue
+      }
+      const owner = readPid(this.slotPath(slot))
+      if (owner === undefined) {
+        // Empty means being written right now, unless it stayed empty: then its writer died mid-way.
+        if (ageMs(this.slotPath(slot)) > 5000) {
+          rmSync(this.slotPath(slot), { force: true })
+        } else {
+          owners.set(slot, -1)
+        }
+      } else if (owner === this.pid ? this.held.has(slot) : this.alive(owner)) {
+        owners.set(slot, owner)
+      } else {
+        rmSync(this.slotPath(slot), { force: true })
+      }
+    }
+    return owners
+  }
+
+  private take(slot: number): boolean {
+    try {
+      writeFileSync(this.slotPath(slot), String(this.pid), { flag: 'wx' })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private wanting(): number[] {
+    const pids: number[] = []
+    for (const name of safeList(join(this.dir, 'wanting'))) {
+      const pid = Number(name)
+      if (!Number.isInteger(pid) || pid <= 0) {
+        continue
+      }
+      if (pid === this.pid || this.alive(pid)) {
+        pids.push(pid)
+      } else {
+        rmSync(join(this.dir, 'wanting', name), { force: true })
+      }
+    }
+    return pids
+  }
+
+  private markWanting(on: boolean): void {
+    const path = join(this.dir, 'wanting', String(this.pid))
+    if (on) {
+      writeFileSync(path, '')
+    } else {
+      rmSync(path, { force: true })
+    }
+  }
+}
+
+function safeList(dir: string): string[] {
+  try {
+    return readdirSync(dir)
+  } catch {
+    return []
+  }
+}
+
+function ageMs(path: string): number {
+  try {
+    return Date.now() - statSync(path).mtimeMs
+  } catch {
+    return 0
+  }
+}
+
+function readPid(path: string): number | undefined {
+  try {
+    const pid = Number(readFileSync(path, 'utf8'))
+    return pid > 0 ? pid : undefined
+  } catch {
+    return undefined
+  }
+}

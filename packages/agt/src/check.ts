@@ -20,6 +20,7 @@ import { Assessor, utcDay } from './assess.ts'
 import { withWorktreeLock, workerBudget } from './coordination.ts'
 import { impactResolver } from './impact-resolution.ts'
 import { captureState, environmentId, Ledger, openRepository, sha1, WorkingTree } from './ledger.ts'
+import { MachineSession } from './machine.ts'
 import { checkPlaywright } from './playwright.ts'
 import {
   buildVerdict,
@@ -394,7 +395,9 @@ function planOwed(
     }
   }
   for (const [bundle, ids] of byBundle) {
-    const size = bundles.unaudited(bundle) ? auditSampleSize(ids.length) : rollingSampleSize(ids.length)
+    const size = bundles.unaudited(bundle)
+      ? auditSampleSize(ids.length)
+      : rollingSampleSize(ids.length)
     for (const id of shuffle(ids).slice(0, size)) {
       const entry = byId.get(id)!
       audited.set(id, proofs.get(id)!)
@@ -518,11 +521,20 @@ function auditBundles(input: {
     // The producer is distrusted with it: every other bundle it made leaves the ledger too. A producer
     // name is a label, not a credential; this holds until bundles carry a signed producer envelope.
     for (const sibling of ledger.allBundles()) {
-      if (sibling.producer !== state.producer || sibling.id === bundle || sibling.status === 'revoked') {
+      if (
+        sibling.producer !== state.producer ||
+        sibling.id === bundle ||
+        sibling.status === 'revoked'
+      ) {
         continue
       }
       const why = `bundle ${bundle.slice(0, 12)} from the same producer (${state.producer}) was revoked: ${reason}`
-      ledger.revokeBundle(sibling, { at, sampled: sibling.audit?.sampled ?? 0, checks: sibling.audit?.checks, reason: why })
+      ledger.revokeBundle(sibling, {
+        at,
+        sampled: sibling.audit?.sampled ?? 0,
+        checks: sibling.audit?.checks,
+        reason: why,
+      })
       revokedNow.add(sibling.id)
       for (const [, proof] of reusedFrom(sibling.id)) {
         unproven.push({ test: proof.test, reason: `imported proof revoked: ${why}` })
@@ -543,6 +555,7 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
   process.chdir(options.cwd)
 
   let vitest: Vitest | undefined
+  let machine: MachineSession | undefined
   try {
     const { createVitest } = await import('vitest/node')
     vitest = await createVitest(
@@ -566,11 +579,22 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         observations.set(key(project.name, test), observation)
       }
     })
+    // Every worker on the machine, from every agt check, starts only with a machine slot (machine.ts).
+    machine = options.dry ? undefined : new MachineSession(options)
+    if (machine) {
+      if (typeof vitest.setWorkerGate !== 'function') {
+        throw new TypeError('agt requires its Vitest fork: install the standalone agt tarball')
+      }
+      vitest.setWorkerGate(machine)
+    }
     let workers = 0
     for (const project of vitest.projects) {
       project.config.testTimeout *= OBSERVATION_TIMEOUT_FACTOR
       project.config.hookTimeout *= OBSERVATION_TIMEOUT_FACTOR
-      project.config.maxWorkers = workerBudget(project.config.maxWorkers, options)
+      // The gate holds the machine to its budget live; this only caps one check at what the machine has.
+      project.config.maxWorkers = machine
+        ? Math.min(project.config.maxWorkers, machine.slots)
+        : workerBudget(project.config.maxWorkers, options)
       workers = Math.max(workers, project.config.maxWorkers)
     }
     await vitest.standalone()
@@ -853,9 +877,11 @@ async function checkOnce(options: CheckOptions, waitedMs: number): Promise<Check
         workers,
         waitedMs,
         durationMs: finishedAt - started,
+        machine: machine?.report,
       }),
     }
   } finally {
+    machine?.close()
     await vitest?.close()
     process.chdir(invokedFrom)
   }
@@ -911,6 +937,8 @@ async function checkSuites(
     workers: Math.max(...verdicts.map((verdict) => verdict.workers)),
     waitedMs,
     durationMs: performance.now() - started,
+    // Suites run one after another, so the machine share of the Vitest suite is the check's.
+    machine: verdicts.find((verdict) => verdict.machine)?.machine,
   })
   verdict.omittedFailures += verdicts.reduce((sum, item) => sum + item.omittedFailures, 0)
   verdict.suites = summaries

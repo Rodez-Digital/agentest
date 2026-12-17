@@ -77,6 +77,7 @@ export function buildVerdict(input: {
   workers: number
   waitedMs: number
   durationMs: number
+  machine?: Verdict['machine']
 }): Verdict {
   const { failures, weakened, unproven } = input
   // One failure per cause first, so a cap never hides a whole cause behind copies of another.
@@ -110,6 +111,7 @@ export function buildVerdict(input: {
     workers: input.workers,
     waitedMs: input.waitedMs,
     durationMs: input.durationMs,
+    ...(input.machine && { machine: input.machine }),
   }
 }
 

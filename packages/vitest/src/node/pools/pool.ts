@@ -1,5 +1,6 @@
 import type { Span } from '@opentelemetry/api'
 import type { ContextTestEnvironment } from '../../types/worker'
+import type { WorkerGate } from '../core'
 import type { Logger } from '../logger'
 import type { StateManager } from '../state'
 import type { PoolOptions, PoolTask, WorkerResponse } from './types'
@@ -16,6 +17,8 @@ interface Options {
   distPath: string
   teardownTimeout: number
   state: StateManager
+  /** Read on every schedule, so a gate set after the pool was created applies. */
+  gate?: () => WorkerGate | undefined
 }
 
 interface QueuedTask {
@@ -37,6 +40,8 @@ export class Pool {
   private sharedRunners: PoolRunner[] = []
   private exitPromises: Promise<void>[] = []
   private _isCancelling: boolean = false
+  /** Tasks taken from the queue that are waiting at the gate: they count against `maxWorkers`. */
+  private admitting = 0
 
   constructor(
     private options: Options,
@@ -70,11 +75,41 @@ export class Pool {
   }
 
   private async schedule(): Promise<void> {
-    if (this.queue.length === 0 || this.activeTasks.length >= this.maxWorkers) {
+    if (this.queue.length === 0 || this.activeTasks.length + this.admitting >= this.maxWorkers) {
       return
     }
 
     const { task, resolver, method } = this.queue.shift()!
+
+    // A machine-wide gate admits each file's worker; the release is held until the file finishes.
+    let release = () => {}
+    const gate = this.options.gate?.()
+    if (gate) {
+      this.admitting++
+      try {
+        const granted = await gate.acquire({
+          project: task.project.name,
+          files: task.context.files.map((file) => file.filepath),
+        })
+        let released = false
+        release = () => {
+          if (!released) {
+            released = true
+            granted()
+          }
+        }
+      } catch (error) {
+        resolver.reject(error)
+        return this.schedule()
+      } finally {
+        this.admitting--
+      }
+      if (this._isCancelling) {
+        release()
+        resolver.reject(new Error('Cancelled'))
+        return
+      }
+    }
 
     try {
       let isMemoryLimitReached = false
@@ -156,6 +191,7 @@ export class Pool {
       await resolver.promise
         .catch((error) => span?.recordException(error))
         .finally(() => span?.end())
+      release()
 
       const index = this.activeTasks.indexOf(activeTask)
       if (index !== -1) {
@@ -202,6 +238,7 @@ export class Pool {
 
     // This is mostly to avoid zombie workers when/if Vitest internals run into errors
     catch (error) {
+      release()
       return resolver.reject(error)
     }
 

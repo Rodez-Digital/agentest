@@ -20,6 +20,8 @@ export type {
   OnTestsRerunHandler,
   Vitest,
   VitestOptions,
+  WorkerGate,
+  WorkerGateRequest,
 } from '../node/core'
 export type { TestModuleObservation } from '../types/rpc'
 export { BaseCoverageProvider } from '../node/coverage'

@@ -1837,6 +1837,17 @@ export class Vitest {
   }
 
   /** @internal */
+  _workerGate: WorkerGate | undefined
+
+  /**
+   * Make every test file's worker wait for `gate.acquire` before it starts, and release when the file finishes.
+   * Pass `undefined` to remove it.
+   */
+  setWorkerGate(gate: WorkerGate | undefined): void {
+    this._workerGate = gate
+  }
+
+  /** @internal */
   _reportObservation(
     project: TestProject,
     filepath: string,
@@ -1895,6 +1906,18 @@ export class Vitest {
 
 export type OnServerRestartHandler = (reason?: string) => Promise<void> | void
 export type OnTestsRerunHandler = (testFiles: TestSpecification[]) => Promise<void> | void
+/** What a worker is about to run, for a gate deciding when it may start. */
+export interface WorkerGateRequest {
+  project: string
+  files: string[]
+}
+/**
+ * Admits each test file's worker. `acquire` resolves when the worker may start and returns the release, called
+ * once when that file finishes. Lets several Vitest processes on one machine share one worker budget.
+ */
+export interface WorkerGate {
+  acquire: (request: WorkerGateRequest) => Promise<() => void>
+}
 export type OnObservationHandler = (
   project: TestProject,
   filepath: string,
