@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { describe, expect, test } from 'vitest'
-import { MachineSession, machineSlots } from '../src/machine.ts'
+import { MachineSession, machineSlots, removeLock } from '../src/machine.ts'
 
 const GB = 1024 ** 3
 
@@ -150,5 +150,29 @@ describe('sharing worker slots between checks', () => {
     expect(live.report).toMatchObject({ slots: 1, peak: 1, sharedWith: 0 })
     release()
     live.close()
+  })
+})
+
+describe('removing a lock another process has open (Windows)', () => {
+  const busy = (times: number, code = 'EPERM') => {
+    let calls = 0
+    return (path: string) => {
+      calls++
+      if (calls <= times) {
+        throw Object.assign(new Error(`${code}: ${path}`), { code })
+      }
+    }
+  }
+
+  test('retries until the reader lets go', () => {
+    expect(removeLock(join(tmpdir(), 'agt-missing.lock'), busy(3))).toBe(true)
+  })
+
+  test('never throws, and says when the lock is still there', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agt-lock-'))
+    const lock = join(dir, '0.lock')
+    writeFileSync(lock, '1')
+    expect(removeLock(lock, busy(1000))).toBe(false)
+    expect(removeLock(lock, busy(1, 'EIO'))).toBe(false)
   })
 })

@@ -174,7 +174,7 @@ export class MachineSession {
         if (owner === undefined ? ageMs(path) <= 5000 : this.alive(owner)) {
           return false
         }
-        rmSync(path, { force: true })
+        removeLock(path)
       }
     }
     return false
@@ -206,7 +206,7 @@ export class MachineSession {
   releaseClaims(): void {
     for (const work of this.claims) {
       if (readPid(this.claimPath(work)) === this.pid) {
-        rmSync(this.claimPath(work), { force: true })
+        removeLock(this.claimPath(work))
       }
     }
     this.claims.clear()
@@ -242,8 +242,9 @@ export class MachineSession {
   }
 
   private give(slot: number): void {
-    if (this.held.delete(slot)) {
-      rmSync(this.slotPath(slot), { force: true })
+    // A slot whose lock could not be removed stays held: close() tries again.
+    if (this.held.has(slot) && removeLock(this.slotPath(slot))) {
+      this.held.delete(slot)
     }
   }
 
@@ -263,14 +264,14 @@ export class MachineSession {
       if (owner === undefined) {
         // Empty means being written right now, unless it stayed empty: then its writer died mid-way.
         if (ageMs(this.slotPath(slot)) > 5000) {
-          rmSync(this.slotPath(slot), { force: true })
+          removeLock(this.slotPath(slot))
         } else {
           owners.set(slot, -1)
         }
       } else if (owner === this.pid ? this.held.has(slot) : this.alive(owner)) {
         owners.set(slot, owner)
       } else {
-        rmSync(this.slotPath(slot), { force: true })
+        removeLock(this.slotPath(slot))
       }
     }
     return owners
@@ -295,7 +296,7 @@ export class MachineSession {
       if (pid === this.pid || this.alive(pid)) {
         pids.push(pid)
       } else {
-        rmSync(join(this.dir, 'wanting', name), { force: true })
+        removeLock(join(this.dir, 'wanting', name))
       }
     }
     return pids
@@ -304,11 +305,41 @@ export class MachineSession {
   private markWanting(on: boolean): void {
     const path = join(this.dir, 'wanting', String(this.pid))
     if (on) {
-      writeFileSync(path, '')
+      // Advisory: a flag another check is reading right now can refuse the write on Windows.
+      try {
+        writeFileSync(path, '')
+      } catch {}
     } else {
-      rmSync(path, { force: true })
+      removeLock(path)
     }
   }
+}
+
+const PAUSE = new Int32Array(new SharedArrayBuffer(4))
+
+/**
+ * Removes a lock file. On Windows, removing a file another process has open at that moment (a check reading
+ * its owner) fails with EPERM/EACCES/EBUSY; the reader is done within milliseconds, so retry briefly. Never
+ * throws: this runs inside Vitest's pool, where a throw becomes an unhandled error that discards the run.
+ * False when the file is still there.
+ */
+export function removeLock(
+  path: string,
+  remove: (path: string) => void = (target) => rmSync(target, { force: true }),
+): boolean {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      remove(path)
+      return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') {
+        return !existsSync(path)
+      }
+      Atomics.wait(PAUSE, 0, 0, Math.min(5 * (attempt + 1), 50))
+    }
+  }
+  return false
 }
 
 function safeList(dir: string): string[] {
